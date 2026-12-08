@@ -22,12 +22,13 @@ import { firstValueFrom, filter, timeout } from 'rxjs';
 import { ShieldedCoinPublicKey, ShieldedEncryptionPublicKey, isInsufficientDustForFeeError } from '@midnightntwrk/wallet-sdk';
 import { connectionProblem, hasEndpoints, publicEndpoints } from '../../wallet/networks.mjs';
 import * as midnight from './midnight.js';
+import * as db from './db.js';
 
 const TTL_MS = 60 * 60 * 1000;
 const SYNC_WAIT_MS = 3 * 60 * 1000;
 const BLOB_MAX_BYTES = 512 * 2 ** 20;
 const BLOB_LIFETIME_MS = 5 * 60 * 1000;
-const KEY_CACHE_BYTES = 384 * 2 ** 20;
+const KEY_CACHE_BYTES = 1536 * 2 ** 20;
 
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const unhex = text => Uint8Array.from(text.match(/../g) ?? [], b => parseInt(b, 16));
@@ -36,12 +37,14 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 
 function fromBase64(text) {
   if (typeof text !== 'string') throw fail('InvalidRequest', 'Expected base64 bytes');
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text);
   const binary = atob(text);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 function toBase64(bytes) {
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
@@ -87,7 +90,11 @@ const decimals = record => Object.fromEntries(Object.entries(record ?? {}).map((
  * own work from the work it waits for by that ticket.
  */
 export function makeConnector(engine) {
-  const { context, live, storedWallet, endpointsFor, withBusy, releaseBusy, keepPreview, takePreview, dropPreview, noteTransaction, txMeta, state, publish } = engine;
+  const {
+    context, live, storedWallet, endpointsFor, withBusy, releaseBusy, keepPreview, takePreview, dropPreview,
+    noteTransaction, txMeta, state, publish,
+    dappKeys = { get: db.getDappKey, put: db.putDappKey },
+  } = engine;
 
   // ------------------------------------------------------------ waiting ---
   // Right after an unlock the wallet takes a moment to start: wait for it
@@ -107,9 +114,13 @@ export function makeConnector(engine) {
   // beside it, and then 'balancing'; a DUST refresh pass is not shown as one.
   async function synced(stage) {
     const now = await live().catch(() => null);
-    if (!now?.s.isSynced && !state.sync.refreshing) stage('syncing');
-    const { wallet } = await ready();
-    const s = await firstValueFrom(wallet.facade.state().pipe(filter(x => x.isSynced), timeout(SYNC_WAIT_MS))).catch(() => {
+    const dustRefreshOnly = now?.run?.everSynced && midnight.onlyDustBehind(now.s);
+    if (!now?.s.isSynced && !dustRefreshOnly && !state.sync.refreshing) stage('syncing');
+    const { run, wallet } = await ready();
+    const s = await firstValueFrom(wallet.facade.state().pipe(
+      filter(x => x.isSynced || (run.everSynced && midnight.onlyDustBehind(x))),
+      timeout(SYNC_WAIT_MS),
+    )).catch(() => {
       throw new Error('The wallet is still syncing: try again when it is synced');
     });
     stage('balancing');
@@ -195,14 +206,17 @@ export function makeConnector(engine) {
     if (!Number.isSafeInteger(size) || size < 0 || size > BLOB_MAX_BYTES) throw fail('InvalidRequest', `A value may be at most ${BLOB_MAX_BYTES} bytes`);
     let blob = blobs.get(blobId);
     if (!blob) {
-      blob = { origin, bytes: new Uint8Array(size), received: 0, timer: setTimeout(() => blobs.delete(blobId), BLOB_LIFETIME_MS) };
+      blob = { origin, bytes: new Uint8Array(size), received: 0, seen: new Set(), timer: setTimeout(() => blobs.delete(blobId), BLOB_LIFETIME_MS) };
       blobs.set(blobId, blob);
     }
     if (blob.origin !== origin || blob.bytes.length !== size) throw fail('InvalidRequest', 'Blob mismatch');
     const chunk = fromBase64(data);
     if (!Number.isSafeInteger(offset) || offset < 0 || offset + chunk.length > size) throw fail('InvalidRequest', 'Blob chunk out of range');
     blob.bytes.set(chunk, offset);
-    blob.received += chunk.length;
+    if (!blob.seen.has(offset)) {
+      blob.seen.add(offset);
+      blob.received += chunk.length;
+    }
     return { received: blob.received };
   }
   function bytesOf(origin, value, name) {
@@ -258,19 +272,42 @@ export function makeConnector(engine) {
       }
     }
   }
+  const cachedProvers = new Map();
   async function proverFor(origin) {
     const { network } = context();
     const { prover } = await endpointsFor(network);
     const { wallet, s } = await ready();
-    return midnight.dappProver(prover, async location => {
-      const entry = cachedKey(origin, location, null);
-      if (!entry) throw fail('InvalidRequest', `The wallet has no key material for ${location}`);
-      return entry.material;
-    }, midnight.dappLedgerVersion(wallet, s));
+    const version = midnight.dappLedgerVersion(wallet, s);
+    const spec = `${origin}\n${prover.kind}\n${prover.url ?? ''}\n${version}`;
+    let entry = cachedProvers.get(origin);
+    if (!entry || entry.spec !== spec) {
+      entry = {
+        spec,
+        instance: midnight.dappProver(prover, async location => {
+          const k = cachedKey(origin, location, null);
+          if (!k) throw fail('InvalidRequest', `The wallet has no key material for ${location}`);
+          return k.material;
+        }, version),
+      };
+      cachedProvers.set(origin, entry);
+    }
+    return entry.instance;
   }
-  const preimageOf = (origin, params) => {
+  async function ensureCachedKey(origin, keyLocation, digest) {
+    if (keyLocation.startsWith('midnight/')) return true;
+    if (cachedKey(origin, keyLocation, digest ?? null)) return true;
+    if (digest) {
+      const stored = await dappKeys.get(digest).catch(() => null);
+      if (stored) {
+        cacheKey(origin, keyLocation, digest, stored);
+        return true;
+      }
+    }
+    return false;
+  }
+  const preimageOf = async (origin, params) => {
     if (typeof params.keyLocation !== 'string' || !params.keyLocation) throw fail('InvalidRequest', 'keyLocation is required');
-    if (!params.keyLocation.startsWith('midnight/') && !cachedKey(origin, params.keyLocation, params.digest ?? null)) {
+    if (!(await ensureCachedKey(origin, params.keyLocation, params.digest ?? null))) {
       throw fail('InvalidRequest', `The wallet has no key material for ${params.keyLocation}`);
     }
     return bytesOf(origin, params.preimage, 'preimage');
@@ -479,7 +516,9 @@ export function makeConnector(engine) {
 
     // ------------------------------------------------------ proving ---
     blobPut,
-    proverHasKey: async ({ origin, keyLocation, digest }) => ({ cached: !!cachedKey(origin, keyLocation, digest) }),
+    proverHasKey: async ({ origin, keyLocation, digest }) => ({
+      cached: await ensureCachedKey(origin, keyLocation, digest ?? null),
+    }),
     proverPutKey: async ({ origin, keyLocation, digest, ir, proverKey, verifierKey }) => {
       if (typeof keyLocation !== 'string' || !keyLocation || keyLocation.startsWith('midnight/')) throw fail('InvalidRequest', 'Bad key location');
       const material = {
@@ -487,17 +526,19 @@ export function makeConnector(engine) {
       };
       const actual = await keyDigest(material);
       if (digest && digest !== actual) throw fail('InvalidRequest', 'The key material does not match its digest');
+      const size = material.ir.length + material.proverKey.length + material.verifierKey.length;
       cacheKey(origin, keyLocation, actual, material);
-      return { digest: actual, size: material.ir.length + material.proverKey.length + material.verifierKey.length };
+      void dappKeys.put({ digest: actual, ...material, size }).catch(() => {});
+      return { digest: actual, size };
     },
     proverCheck: async ({ origin, ...params }) => {
-      const preimage = preimageOf(origin, params);
+      const preimage = await preimageOf(origin, params);
       const prover = await proverFor(origin);
       const result = await asProving(() => prover.check(preimage, params.keyLocation));
       return result.map(v => (v === undefined ? null : v.toString()));
     },
     proverProve: async ({ origin, ...params }) => {
-      const preimage = preimageOf(origin, params);
+      const preimage = await preimageOf(origin, params);
       const binding = params.binding === undefined || params.binding === null ? undefined
         : invalid(() => { if (!/^\d+$/.test(params.binding)) throw new Error('overwriteBindingInput is a decimal string'); return BigInt(params.binding); });
       const prover = await proverFor(origin);

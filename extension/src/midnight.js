@@ -226,20 +226,39 @@ export function dappProver(prover, lookupDappKey, version = 'v9') {
     };
     const dappKey = async location => (isBuiltin(location) ? undefined : lookupDappKey(location));
     return {
-      check: oneProofAtATime(async (preimage, location) =>
-        framing.parseCheckResult(await post('/check', framing.createCheckPayload(preimage, (await dappKey(location))?.ir)))),
-      prove: oneProofAtATime(async (preimage, location, binding) =>
-        post('/prove', framing.createProvingPayload(preimage, binding, await dappKey(location)))),
+      check: async (preimage, location) =>
+        framing.parseCheckResult(await post('/check', framing.createCheckPayload(preimage, (await dappKey(location))?.ir))),
+      prove: async (preimage, location, binding) =>
+        post('/prove', framing.createProvingPayload(preimage, binding, await dappKey(location))),
     };
   }
   const keyMaterialProvider = {
     lookupKey: async location => (isBuiltin(location) ? builtin.lookupKey(location) : lookupDappKey(location)),
     getParams: k => builtin.getParams(k),
   };
-  const check = async (preimage, location) => {
+  const checked = new Map();
+  const checkKey = async (preimage, location) => {
+    if (!globalThis.crypto?.subtle) return null;
+    const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', preimage)));
+    return `${location}\n${digest}`;
+  };
+  const runCheck = async (preimage, location) => {
     const material = await keyMaterialProvider.lookupKey(location);
     const zkir = await zkirRuntime(material?.ir);
     return zkir.check(preimage, { lookupKey: l => (l === location ? Promise.resolve(material) : keyMaterialProvider.lookupKey(l)), getParams: keyMaterialProvider.getParams });
+  };
+  const check = async (preimage, location) => {
+    const key = await checkKey(preimage, location);
+    if (key && checked.has(key)) return checked.get(key);
+    const pending = runCheck(preimage, location).catch(error => {
+      if (key) checked.delete(key);
+      throw error;
+    });
+    if (key) {
+      checked.set(key, pending);
+      if (checked.size > 16) checked.delete(checked.keys().next().value);
+    }
+    return pending;
   };
   const provider = Effect.runSync(WasmProver.create({ keyMaterialProvider })).asProvingProvider();
   const prove = oneProofAtATime(provider.prove);

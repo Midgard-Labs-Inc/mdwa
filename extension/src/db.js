@@ -76,3 +76,78 @@ export async function putSettings(settings) {
 export const getSeed = async () => (await settingsStore.get('seed')) ?? null;
 export const putSeed = seed => settingsStore.put('seed', seed);
 export const deleteSeed = () => settingsStore.delete('seed');
+
+// ------------------------------------------------------ dApp key cache ---
+// Compiled ZK key material ({ ir, proverKey, verifierKey }) uploaded by dApps,
+// stored by its SHA-256 digest so reloads/restarts skip multi-chunk Base64 IPC.
+// Metadata lives in `index` so LRU eviction never deserializes 200 MB blobs.
+const DAPP_KEYS_DB = 'mdwa-dapp-keys';
+export const DAPP_KEYS_MAX_BYTES = 2 * 2 ** 30;
+let dappDbPromise = null;
+
+function openDappKeysDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (!dappDbPromise) {
+    dappDbPromise = new Promise(resolve => {
+      try {
+        const request = indexedDB.open(DAPP_KEYS_DB, 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('keys')) db.createObjectStore('keys', { keyPath: 'digest' });
+          if (!db.objectStoreNames.contains('index')) db.createObjectStore('index', { keyPath: 'digest' });
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return dappDbPromise;
+}
+
+export async function getDappKey(digest) {
+  if (!digest) return null;
+  const db = await openDappKeysDb();
+  if (!db) return null;
+  try {
+    const tx = db.transaction(['keys', 'index'], 'readwrite');
+    const row = await done(tx.objectStore('keys').get(digest));
+    if (!row?.ir || !row?.proverKey || !row?.verifierKey) return null;
+    const idx = await done(tx.objectStore('index').get(digest));
+    if (idx) tx.objectStore('index').put({ ...idx, at: Date.now() });
+    await committed(tx).catch(() => {});
+    return { ir: row.ir, proverKey: row.proverKey, verifierKey: row.verifierKey };
+  } catch {
+    return null;
+  }
+}
+
+export async function putDappKey({ digest, ir, proverKey, verifierKey, size }) {
+  if (!digest) return;
+  const db = await openDappKeysDb();
+  if (!db) return;
+  const bytes = size ?? (ir.length + proverKey.length + verifierKey.length);
+  try {
+    const tx = db.transaction(['keys', 'index'], 'readwrite');
+    const keysStore = tx.objectStore('keys');
+    const indexStore = tx.objectStore('index');
+    keysStore.put({ digest, ir, proverKey, verifierKey });
+    indexStore.put({ digest, size: bytes, at: Date.now() });
+    const entries = await done(indexStore.getAll());
+    let total = entries.reduce((sum, e) => sum + (e.size || 0), 0);
+    if (total > DAPP_KEYS_MAX_BYTES && entries.length > 1) {
+      entries.sort((a, b) => (a.at || 0) - (b.at || 0));
+      for (const entry of entries) {
+        if (total <= DAPP_KEYS_MAX_BYTES) break;
+        if (entry.digest === digest) continue;
+        indexStore.delete(entry.digest);
+        keysStore.delete(entry.digest);
+        total -= entry.size || 0;
+      }
+    }
+    await committed(tx);
+  } catch {
+    // quota exceeded or IDB closed: non-fatal, RAM cache still holds the key
+  }
+}

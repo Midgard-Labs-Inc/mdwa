@@ -113,19 +113,31 @@
       if (typeof keyLocation !== 'string' || !keyLocation) throw apiError({ code: 'InvalidRequest', reason: 'keyLocation must be a string' });
       return keyLocation;
     };
+    const withKey = async (keyLocation, run) => {
+      const loc = location(keyLocation);
+      for (let attempt = 0; ; attempt++) {
+        const digest = await ensureKey(loc);
+        try {
+          return await run(loc, digest);
+        } catch (error) {
+          if (attempt === 0 && error?.code === 'InvalidRequest' && /has no key material/i.test(error?.reason)) {
+            ready.delete(loc);
+            continue;
+          }
+          throw error;
+        }
+      }
+    };
     return Object.freeze({
-      check: async (serializedPreimage, keyLocation) => {
-        const digest = await ensureKey(location(keyLocation));
-        const result = await call('_proverCheck', { keyLocation, digest, preimage: asBytes(serializedPreimage, 'a preimage') });
+      check: (serializedPreimage, keyLocation) => withKey(keyLocation, async (loc, digest) => {
+        const result = await call('_proverCheck', { keyLocation: loc, digest, preimage: asBytes(serializedPreimage, 'a preimage') });
         return result.map(v => (v === null ? undefined : BigInt(v)));
-      },
-      prove: async (serializedPreimage, keyLocation, overwriteBindingInput) => {
-        const digest = await ensureKey(location(keyLocation));
-        return call('_proverProve', {
-          keyLocation, digest, preimage: asBytes(serializedPreimage, 'a preimage'),
+      }),
+      prove: (serializedPreimage, keyLocation, overwriteBindingInput) => withKey(keyLocation, (loc, digest) =>
+        call('_proverProve', {
+          keyLocation: loc, digest, preimage: asBytes(serializedPreimage, 'a preimage'),
           binding: overwriteBindingInput === undefined ? null : amount(overwriteBindingInput, 'overwriteBindingInput'),
-        });
-      },
+        })),
     });
   }
 

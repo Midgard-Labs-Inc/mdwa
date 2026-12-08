@@ -12,7 +12,8 @@
 const PAGE = 'mdwa-page';
 const CONTENT = 'mdwa-content';
 const INLINE_MAX = 256 * 1024;
-const CHUNK = 8 * 1024 * 1024;
+const CHUNK = 16 * 1024 * 1024;
+const BLOB_CONCURRENCY = 4;
 // While a request waits (an approval window, a proof that takes minutes),
 // a message every 20 seconds keeps the background's service worker from
 // being stopped for inactivity, which would drop the request.
@@ -54,11 +55,13 @@ function send(message) {
 }
 
 function base64(bytes) {
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
 function fromBase64(text) {
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(text);
   const binary = atob(text);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -70,9 +73,17 @@ async function toWire(value) {
   if (value instanceof Uint8Array) {
     if (value.length <= INLINE_MAX) return { $bytes: base64(value) };
     const blobId = randomId();
-    for (let offset = 0; offset < value.length; offset += CHUNK) {
-      await send({ op: 'blob', blobId, offset, size: value.length, data: base64(value.subarray(offset, offset + CHUNK)) });
-    }
+    const offsets = [];
+    for (let offset = 0; offset < value.length; offset += CHUNK) offsets.push(offset);
+    let cursor = 0;
+    const workerCount = Math.min(BLOB_CONCURRENCY, offsets.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (cursor < offsets.length) {
+        const offset = offsets[cursor++];
+        const data = base64(value.subarray(offset, offset + CHUNK));
+        await send({ op: 'blob', blobId, offset, size: value.length, data });
+      }
+    }));
     return { $blob: blobId };
   }
   if (Array.isArray(value)) return Promise.all(value.map(toWire));
