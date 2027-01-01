@@ -64,6 +64,12 @@ const SEQUENCER_PANIC = 0xffff;
 const WORKER_REJECT_BIT = 0x8000;
 const isHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value);
 
+
+function conflictingHash(body, expected) {
+  if (body?.hash === undefined) return false;
+  return !isHash(body.hash) || (expected != null && body.hash.toLowerCase() !== expected.toLowerCase());
+}
+
 /**
  * What an answer of the submit endpoint says of the transaction's inputs
  * (the contract is in docs/technical.md, "HTTP submission"):
@@ -76,7 +82,8 @@ const isHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(valu
  * - 'undetermined': it may or may not be in the chain (`panicked`,
  *   `outcome_unknown`, no height, any other answer).
  */
-export function outcomeOf({ status, body }) {
+export function outcomeOf({ status, body }, expectedHash) {
+  if (conflictingHash(body, expectedHash)) return 'undetermined';
   if (status === 200) {
     const { height, status: receipt, status_name: name, worker_rejected: rejected, code } = body ?? {};
     if (!Number.isSafeInteger(height) || height < 0) return 'undetermined';
@@ -98,6 +105,11 @@ export function outcomeOf({ status, body }) {
     if (receipt === 0 || receipt === 1) return 'included';
     return rejected === false ? 'refused' : 'undetermined';
   }
+
+  // Fenrir adds the transaction hash even to a busy response. Receipt
+  // fields, however, contradict a claim that no transaction was taken.
+  if (['status', 'status_name', 'height', 'code', 'worker_rejected'].some(k => body?.[k] !== undefined)) return 'undetermined';
+  if (['outcome_unknown', 'panicked', 'closed', 'timeout', 'internal'].includes(body?.error)) return 'undetermined';
   if (status === 400 || status === 413 || status === 415) return 'refused';
   if (status === 429 || (status === 503 && (body?.error === 'submission_disabled' || body?.error === 'busy'))) return 'untaken';
   return 'undetermined';
@@ -145,10 +157,7 @@ export function submissionService(submitUrl) {
         throw new Error(`The submit endpoint did not answer (${error?.message ?? error}): the transaction may still be included${hash ? `, hash ${hash}` : ''}`);
       }
       const { status, body } = answer;
-      const mismatch = body.hash != null && (
-        !isHash(body.hash) || (hash && body.hash.toLowerCase() !== hash)
-      );
-      const outcome = mismatch ? 'undetermined' : outcomeOf(answer);
+      const outcome = outcomeOf(answer, hash);
       if (outcome === 'included') return SubmissionEvent.Submitted({ tx: bytes, txHash: hash ?? String(body.hash ?? '') });
       if (outcome === 'refused') {
         throw excluded(NodeClientError.TransactionInvalidError, bytes, `The network refused the transaction (${body.status_name ?? body.error ?? status})`);
@@ -157,6 +166,7 @@ export function submissionService(submitUrl) {
         const why = body.error === 'submission_disabled' ? 'it does not accept transactions' : 'it is busy: try again';
         throw excluded(NodeClientError.ConnectionError, bytes, `The submit endpoint took nothing: ${why}`);
       }
+      const mismatch = conflictingHash(body, hash);
       const reason = mismatch ? 'different transaction hash' : (body.status_name ?? body.error ?? status);
       const lookup = hash ?? (mismatch ? null : body.hash);
       throw new Error(`The submit endpoint could not say whether the transaction was included (${reason}${lookup ? `, hash ${lookup}` : ''}): its coins stay booked until the wallet sees it or it expires`);

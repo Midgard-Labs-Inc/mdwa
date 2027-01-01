@@ -232,8 +232,10 @@ about the transaction's inputs. This is the contract such an endpoint follows:
 
 Incomplete or conflicting receipts leave the outcome undetermined. This includes
 a missing or invalid status, a contradictory status name, a rejection at a
-positive height, a different transaction hash, status `0xfffb` at any height, or `0xffff` in a block. The
-wallet uses the local transaction hash for lookup when available, including
+positive height, a different transaction hash, status `0xfffb` at any height,
+or `0xffff` in a block. A refusal with receipt fields also leaves the outcome
+undetermined. A matching hash alone is normal on a busy response.
+The wallet uses the local transaction hash for lookup when available, including
 when the connection drops. It never resubmits automatically. Set the final
 submission URL directly. The wallet treats a redirect as undetermined to
 avoid forwarding the signed bytes again.

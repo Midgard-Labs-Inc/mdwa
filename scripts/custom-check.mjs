@@ -202,6 +202,30 @@ for (const [label, answer, expected] of [
   ['a conflicting code keeps them booked', receipt(2, 'failed', { code: 0 }), 'Undetermined'],
   ['a receipt for another transaction keeps them booked', receipt(2, 'failed', { hash: 'ab'.repeat(32) }), 'Undetermined'],
 ]) await ok(`submission: ${label}`, async () => assert.equal(await outcome(answer), expected));
+await ok('submission: HTTP refusals cannot override conflicting receipt data', async () => {
+  for (const status of [400, 413, 415, 429, 503]) {
+    const error = status === 503 ? 'busy' : 'invalid_transaction';
+    const body = { ...receipt(0, 'success')[1], error };
+    assert.equal(custom.outcomeOf({ status, body }), 'undetermined');
+    assert.equal(await outcome([status, body]), 'Undetermined');
+    assert.equal(await outcome([status, { error, height: 9 }]), 'Undetermined');
+    assert.equal(await outcome([status, { error: 'outcome_unknown' }]), 'Undetermined');
+  }
+});
+await ok('submission: a matching hash alone is normal on a busy worker', async () => {
+  assert.equal(await outcome([503, { error: 'busy', hash: txHash }]), 'NotIncluded');
+  assert.equal(await outcome([429, {}]), 'NotIncluded');
+  assert.equal(await outcome([413, { error: 'body unreadable or too large' }]), 'NotIncluded');
+  assert.equal(await outcome([415, {}]), 'NotIncluded');
+});
+await ok('submission: the receipt classifier also checks supplied hashes', async () => {
+  for (const hash of [null, 'bad', [txHash], 'aa'.repeat(32)]) {
+    const body = { error: 'busy', hash };
+    assert.equal(custom.outcomeOf({ status: 503, body }, txHash), 'undetermined');
+    assert.equal(await outcome([503, body]), 'Undetermined');
+  }
+  assert.equal(custom.outcomeOf({ status: 200, body: { status: 0, height: 9, hash: 'bad' } }), 'undetermined');
+});
 await ok('submission: redirects never send the signed bytes a second time', async () => {
   for (const status of [307, 308]) {
     const before = stub.submissions;
