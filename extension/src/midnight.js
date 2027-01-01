@@ -953,14 +953,16 @@ export async function transactionPage(wallet, state, txMeta, offset, limit) {
 /** Everything the SDK has on one history entry, as JSON. */
 export async function historyDetail(wallet, state, hashOrId, txMeta = {}) {
   const entries = await wallet.facade.getAllFromTxHistory();
-  const entry = entries.find(e => e.hash === hashOrId || e.identifiers.includes(hashOrId));
+  // A released preview can share an identifier with a visible transaction.
+  const entry = entries.find(e =>
+    (e.hash === hashOrId || e.identifiers.includes(hashOrId)) &&
+    (isTxHash(e.hash) || metadata(e, txMeta)?.kind === 'offer'));
   if (!entry) {
     // An offer the SDK has not recorded is known only from the wallet's note.
     const meta = txMeta[hashOrId];
     return meta?.kind === 'offer' ? { ...offerItem(meta.id, meta), size: meta.size ?? null, raw: null, described: null } : null;
   }
   const meta = metadata(entry, txMeta);
-  if (!isTxHash(entry.hash) && meta?.kind !== 'offer') return null;
   const item = historyItem(entry, { lifecycle: state?.lifecycle, mine: ownAddresses(wallet, state), meta });
   const lifecycle = (state?.lifecycle ?? []).find(l => l.identifiers.some(id => entry.identifiers.includes(id)));
   let raw = null, size = null, described = null;

@@ -129,3 +129,13 @@ test('lifecycle status and the two wallet address forms survive paging', async (
     { txHash: hash(1), txStatus: { status: 'pending' } },
   ]);
 });
+
+test('a released preview cannot hide a visible detail with the same identifier', async () => {
+  const visible = entry(7);
+  const cancelled = { ...visible, hash: 'cancelled bytes', lifecycle: { status: 'rejected' } };
+  const wallet = history([cancelled, visible]);
+  const detail = await midnight.historyDetail(wallet, null, visible.identifiers[0]);
+  assert.equal(detail?.hash, visible.hash);
+  assert.equal(detail?.status, 'finalized');
+  assert.equal(wallet.reads, 1);
+});
