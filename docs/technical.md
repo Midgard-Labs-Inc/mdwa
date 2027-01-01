@@ -383,6 +383,12 @@ flowchart TD
   cursor on the anchor, the same way the SDK restores a snapshot. From there it
   is an ordinary shielded wallet. **Shielded tokens received before the
   birthday are not found.**
+- The anchor lookup first requests the block's transactions in one query.
+  When the indexer returns `PAGE_REQUIRED`, the wallet reads
+  `fenrirBlockTransactions` pages under the same 15-second deadline. Every
+  page must refer to the same block hash and generation, with a cursor that
+  advances until the last page. A missing page or a rewind triggers the
+  usual fallback to replay.
 - **Which birthday.** A new wallet is born at the chain's tip when it is created:
   its phrase was made just then, so nothing can have been sent to it before. A
   restored wallet has an optional **Wallet birthday** date. Left empty, it scans
