@@ -10,6 +10,7 @@
     "check:custom": "node scripts/custom-check.mjs",
     "check:birthday": "node scripts/birthday-check.mjs",
     "check:rewind": "node scripts/rewind-check.mjs",
+    "check:previews": "node --test scripts/preview-check.mjs",
     "check:requests": "node scripts/requests-check.mjs",
     "check:coins": "node scripts/coins-check.mjs",
     "check:browser": "node scripts/build-extension.mjs && node scripts/browser-check.mjs",

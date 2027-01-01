@@ -2,13 +2,14 @@
 // the two ways to change that: register NIGHT for DUST generation, or stop it.
 // Both go through a preview the engine holds coins for until it is applied or
 // cancelled.
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { ClockCounterClockwiseIcon, DropIcon } from '@phosphor-icons/react';
 import { Banner } from '@cloudflare/kumo/components/banner';
 import { Loader } from '@cloudflare/kumo/components/loader';
 import { useKumoToastManager } from '@cloudflare/kumo/components/toast';
 import { ActionFooter, DetailRow, ListCard, Notice, PageHeader, PrimaryButton, Progress, Screen, SecondaryButton, Section, Viewport } from './components.jsx';
 import { ui } from './api.js';
+import { reviewBy, useReview } from './review.js';
 import { busyText, dust, night, plural, ratio, shortHash } from './format.js';
 
 const ACTIONS = {
@@ -55,6 +56,7 @@ function Review({ action, preview }) {
       </Section>
       <ListCard>
         <DetailRow label="Network fee">{dust(preview.fee, { full: true })} DUST</DetailRow>
+        <DetailRow label="Review by">{reviewBy(preview)}</DetailRow>
       </ListCard>
     </>
   );
@@ -62,58 +64,51 @@ function Review({ action, preview }) {
 
 export function DustPage({ state, overview, onBack }) {
   const toasts = useKumoToastManager();
-  const [staged, setStaged] = useState(null);   // { action, preview } while a preview is held
+  const review = useReview();
+  const { preview, expired } = review;
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
-  const open = useRef(null);
-  useEffect(() => () => { if (open.current) ui('cancel', { id: open.current }).catch(() => {}); }, []);
 
   const stage = async action => {
     setError(null); setBusy(action);
     try {
-      const preview = await ui('dustPreview', { action });
-      open.current = preview.id;
-      setStaged({ action, preview });
+      await review.prepare(() => ui('dustPreview', { action }));
     } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
   const discard = async () => {
-    if (busy === 'apply') return;
-    const id = open.current;
-    open.current = null;
-    setStaged(null); setError(null);
-    if (id) await ui('cancel', { id }).catch(() => {});
-  };
-  // The preview of an action the wallet cannot pay for yet holds no coins:
-  // checking again builds a fresh one, now that more DUST has grown.
-  const recheck = async () => {
-    const { action } = staged;
-    await discard();
-    await stage(action);
+    if (busy) return;
+    setError(null);
+    await review.discard();
   };
   const apply = async () => {
+    if (!review.canSubmit()) return;
     setError(null); setBusy('apply');
     try {
-      await ui('dustApply', { id: staged.preview.id });
-      open.current = null;
-      setStaged(null);
+      await ui('dustApply', { id: preview.id });
+      review.clear();
       toasts.add({ title: 'Submitted', description: 'The transaction was sent to the network.', variant: 'success' });
-    } catch (e) { setError(e.message); } finally { setBusy(null); }
+    } catch (e) {
+      if (e.code === 'PreviewExpired') review.expire();
+      else setError(e.message);
+    } finally { setBusy(null); }
   };
 
-  if (staged) {
+  if (preview) {
+    const refresh = (expired || !preview.canPay) && busy !== 'apply';
     return (
       <Screen>
         <PageHeader title="Review" onBack={discard} />
         <Viewport>
-          <Review action={staged.action} preview={staged.preview} />
+          <Review action={preview.action} preview={preview} />
+          {expired && !busy && <Banner size="sm" description="This review expired. Check the outputs and fee again before confirming." />}
           {busy === 'apply' && <Banner size="sm" icon={<ClockCounterClockwiseIcon />} description={busyText(state.busy, state.sync)} />}
           {error && <Banner size="sm" variant="error" description={error} />}
         </Viewport>
         <ActionFooter
-          secondary={<SecondaryButton type="button" disabled={busy === 'apply'} onClick={discard}>Edit</SecondaryButton>}
-          primary={staged.preview.canPay
-            ? <PrimaryButton loading={busy === 'apply'} disabled={!!busy} onClick={apply}>{ACTIONS[staged.action].confirm}</PrimaryButton>
-            : <PrimaryButton loading={!!busy} disabled={!!busy} onClick={recheck}>Check again</PrimaryButton>} />
+          secondary={<SecondaryButton type="button" disabled={!!busy} onClick={discard}>Edit</SecondaryButton>}
+          primary={refresh
+            ? <PrimaryButton loading={!!busy} disabled={!!busy} onClick={() => stage(preview.action)}>{expired ? 'Review again' : 'Check again'}</PrimaryButton>
+            : <PrimaryButton loading={!!busy} disabled={!!busy} onClick={apply}>{ACTIONS[preview.action].confirm}</PrimaryButton>} />
       </Screen>
     );
   }

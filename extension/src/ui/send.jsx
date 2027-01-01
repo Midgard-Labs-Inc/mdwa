@@ -3,7 +3,7 @@
 // password; the engine reports waiting for its sync, Balancing, Proving and
 // Submitting in `busy`.
 // On a network without DUST there is no fee, so none is mentioned.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CaretDownIcon, ClockCounterClockwiseIcon, PaperPlaneTiltIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
 import { Badge } from '@cloudflare/kumo/components/badge';
 import { Banner } from '@cloudflare/kumo/components/banner';
@@ -14,7 +14,8 @@ import {
   PrimaryButton, Screen, SecondaryButton, SectionLabel, TokenAvatar, Viewport,
 } from './components.jsx';
 import { ui } from './api.js';
-import { busyText, currentNetwork, dateTime, dust, hasDust, isNight, networkName, night, quantity, shortAddress, shortType } from './format.js';
+import { reviewBy, useReview } from './review.js';
+import { busyText, currentNetwork, dust, hasDust, isNight, networkName, night, quantity, shortAddress, shortType } from './format.js';
 import { describeToken, parseTokenAmount, tokenAmount, tokenLetters, tokenTitle, tokenUnit, useTokenLabels } from './tokens.js';
 
 let recipientIds = 0;
@@ -180,7 +181,7 @@ function Review({ preview, labels, withDust }) {
       <ListCard>
         <DetailRow label="Kind">{kinds.length === 1 ? capital(kinds[0]) : 'Shielded and unshielded'}</DetailRow>
         {withDust && <DetailRow label="Network fee">{dust(preview.fee, { full: true })} DUST</DetailRow>}
-        <DetailRow label="Expires">{dateTime(preview.ttl)}</DetailRow>
+        <DetailRow label="Review by">{reviewBy(preview)}</DetailRow>
       </ListCard>
     </>
   );
@@ -189,14 +190,11 @@ function Review({ preview, labels, withDust }) {
 export function Send({ state, overview, onBack, onDone }) {
   const toasts = useKumoToastManager();
   const [recipients, setRecipients] = useState(() => [newRecipient()]);
-  const [preview, setPreview] = useState(null);
+  const review = useReview();
+  const { preview, expired } = review;
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const labels = useTokenLabels(state.network);
-  // A prepared transaction holds coins until it is sent or cancelled, so a
-  // preview that is left behind is cancelled when this page closes.
-  const open = useRef(null);
-  useEffect(() => () => { if (open.current) ui('cancel', { id: open.current }).catch(() => {}); }, []);
 
   const update = (id, patch) => {
     setError(null);
@@ -227,29 +225,31 @@ export function Send({ state, overview, onBack, onDone }) {
   const allocated = allocatedExcept(null);
   const overspent = rows.some(({ k, token }) => token && (allocated.get(`${k}.${token.type}`) ?? 0n) > BigInt(token.amount));
 
-  const review = async () => {
+  const prepare = async () => {
     setError(null); setBusy('review');
     try {
-      const next = await ui('previewSend', { outputs: outputs() });
-      open.current = next.id;
-      setPreview(next);
+      const requested = preview?.outputs ?? outputs();
+      await review.prepare(() => ui('previewSend', { outputs: requested }));
     } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
   const edit = async () => {
-    if (busy === 'send') return;
-    const id = open.current;
-    open.current = null;
-    setPreview(null); setError(null);
-    if (id) await ui('cancel', { id }).catch(() => {});
+    if (busy) return;
+    setError(null);
+    await review.discard();
   };
   const send = async () => {
+    if (!review.canSubmit()) return;
     setError(null); setBusy('send');
     try {
       await ui('send', { id: preview.id });
-      open.current = null;
+      review.clear();
       toasts.add({ title: 'Submitted', description: 'The transaction was sent to the network.', variant: 'success' });
       onDone();
-    } catch (e) { setError(e.message); setBusy(null); }
+    } catch (e) {
+      if (e.code === 'PreviewExpired') review.expire();
+      else setError(e.message);
+      setBusy(null);
+    }
   };
 
   if (preview) {
@@ -258,12 +258,15 @@ export function Send({ state, overview, onBack, onDone }) {
         <PageHeader title="Review" onBack={edit} />
         <Viewport>
           <Review preview={preview} labels={labels} withDust={hasDust(state)} />
+          {expired && !busy && <Banner size="sm" description="This review expired. Check the payment details again before sending." />}
           {busy === 'send' && <Banner size="sm" icon={<ClockCounterClockwiseIcon />} description={busyText(state.busy, state.sync)} />}
           {error && <Banner size="sm" variant="error" description={error} />}
         </Viewport>
         <ActionFooter
-          secondary={<SecondaryButton type="button" disabled={busy === 'send'} onClick={edit}>Edit</SecondaryButton>}
-          primary={<PrimaryButton icon={PaperPlaneTiltIcon} loading={busy === 'send'} disabled={!!busy} onClick={send}>Send</PrimaryButton>} />
+          secondary={<SecondaryButton type="button" disabled={!!busy} onClick={edit}>Edit</SecondaryButton>}
+          primary={expired && busy !== 'send'
+            ? <PrimaryButton loading={!!busy} disabled={!!busy} onClick={prepare}>Review again</PrimaryButton>
+            : <PrimaryButton icon={PaperPlaneTiltIcon} loading={busy === 'send'} disabled={!!busy} onClick={send}>Send</PrimaryButton>} />
       </Screen>
     );
   }
@@ -288,7 +291,7 @@ export function Send({ state, overview, onBack, onDone }) {
         {error && <Banner size="sm" variant="error" description={error} />}
         {hasDust(state) && <p className="text-[11px] leading-normal text-kumo-subtle">The network fee is paid in DUST, not in the token you send.</p>}
       </Viewport>
-      <ActionFooter primary={<PrimaryButton loading={busy === 'review'} disabled={!!busy || !ready || overspent} onClick={review}>Review</PrimaryButton>} />
+      <ActionFooter primary={<PrimaryButton loading={busy === 'review'} disabled={!!busy || !ready || overspent} onClick={prepare}>Review</PrimaryButton>} />
     </Screen>
   );
 }

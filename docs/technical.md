@@ -300,8 +300,11 @@ sequenceDiagram
 - **Locked means not syncing.** The SDK needs the shielded and DUST secret
   keys to read the chain, so a locked network does not sync at all.
 - **Spent coins.** A transaction the wallet builds books the coins it spends.
-  Cancelling a review, or letting a preview expire (10 minutes), gives them
-  back.
+  The worker holds a preview for up to 10 minutes, ending earlier if the
+  supplied transaction expiry comes first. Send and DUST show this deadline
+  as **Review by**. Cancellation or expiry releases the reservation. The
+  worker checks the deadline again when it takes the preview, even if a timer
+  was delayed. **Review again** prepares a new preview for confirmation.
 
 ### An indexer that rewinds
 
@@ -518,7 +521,7 @@ it holds only Midnight's own.
 
 ```mermaid
 flowchart LR
-  review["Review<br/>previewSend / dustPreview"] -- "balance, book coins,<br/>show recipients and fee" --> held["preview held 10 min"]
+  review["Review<br/>previewSend / dustPreview"] -- "balance, book coins,<br/>show recipients and fee" --> held["preview held up to 10 min"]
   held -- "Send" --> sign["sign unshielded inputs"]
   sign --> prove["prove and bind"]
   prove --> submit["submit to the node"]
