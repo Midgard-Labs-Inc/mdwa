@@ -6,7 +6,7 @@
 // `genesisHash`.
 //
 // It has no storage and no messaging, like midnight.js.
-import { DustAddress, DustWalletState, MidnightBech32m, SyncProgress, VariantState } from '@midnightntwrk/wallet-sdk';
+import { DustAddress, DustWalletState, MidnightBech32m, ProtocolVersion, SyncProgress, VariantState, WalletTransaction } from '@midnightntwrk/wallet-sdk';
 import { SubmissionError, SubmissionEvent } from '@midnightntwrk/wallet-sdk/capabilities/submission';
 import { NodeClientError } from '@midnightntwrk/wallet-sdk/node-client/effect';
 import { BehaviorSubject } from 'rxjs';
@@ -73,13 +73,34 @@ export function noDustWallet(config, dustSeed) {
  */
 export function outcomeOf({ status, body }) {
   if (status === 200) {
-    if (body.worker_rejected) return 'refused';
-    if (!(body.height > 0) || body.status_name === 'panicked' || body.status_name === 'outcome_unknown') return 'undetermined';
-    return body.status === 0 || body.status === 1 ? 'included' : 'refused';
+    const { height, status: receipt, status_name: name, worker_rejected: rejected, code } = body ?? {};
+    if (!Number.isSafeInteger(height) || height < 0) return 'undetermined';
+    if (!Number.isInteger(receipt) || receipt < 0 || receipt > 0xffff) return 'undetermined';
+    if (receipt === 0xfffb || name === 'outcome_unknown' || name === 'panicked') return 'undetermined';
+    if (rejected !== undefined && typeof rejected !== 'boolean') return 'undetermined';
+
+    // A worker rejection carries the high bit at height zero. In a block
+    // the same bits can mean something else (0xffff is a panic).
+    if (code !== undefined && code !== (rejected ? receipt & 0x7fff : receipt)) return 'undetermined';
+    if ((name === 'success' && receipt !== 0) || (name === 'partial_success' && receipt !== 1)) return 'undetermined';
+    if (rejected) return height === 0 && receipt >= 0x8000 ? 'refused' : 'undetermined';
+    if (height === 0 || receipt === 0xffff) return 'undetermined';
+    if (receipt === 0 || receipt === 1) return 'included';
+    return rejected === false ? 'refused' : 'undetermined';
   }
   if (status === 400 || status === 413 || status === 415) return 'refused';
-  if (status === 429 || (status === 503 && (body.error === 'submission_disabled' || body.error === 'busy'))) return 'untaken';
+  if (status === 429 || (status === 503 && (body?.error === 'submission_disabled' || body?.error === 'busy'))) return 'untaken';
   return 'undetermined';
+}
+
+// Both supported ledgers expose the hash of a finalized transaction. A
+// handle without a readable hash can still be submitted by its bytes.
+function localHash(tx) {
+  try {
+    const range = [ProtocolVersion.MinSupportedVersion, ProtocolVersion.MaxSupportedVersion];
+    const hash = WalletTransaction.unwrapWithin(tx, range).right?.transactionHash();
+    return /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : null;
+  } catch { return null; }
 }
 
 /**
@@ -99,6 +120,7 @@ export function submissionService(submitUrl) {
   return {
     async submitTransaction(tx) {
       const bytes = tx.serialize();
+      const hash = localHash(tx);
       let answer;
       try {
         const response = await fetch(submitUrl, {
@@ -106,11 +128,12 @@ export function submissionService(submitUrl) {
         });
         answer = { status: response.status, body: await response.json().catch(() => ({})) ?? {} };
       } catch (error) {
-        throw new Error(`The submit endpoint did not answer (${error?.message ?? error}): the transaction may still be included`);
+        throw new Error(`The submit endpoint did not answer (${error?.message ?? error}): the transaction may still be included${hash ? `, hash ${hash}` : ''}`);
       }
       const { status, body } = answer;
-      const outcome = outcomeOf(answer);
-      if (outcome === 'included') return SubmissionEvent.Submitted({ tx: bytes, txHash: String(body.hash ?? '') });
+      const mismatch = hash && body.hash != null && String(body.hash).toLowerCase() !== hash;
+      const outcome = mismatch ? 'undetermined' : outcomeOf(answer);
+      if (outcome === 'included') return SubmissionEvent.Submitted({ tx: bytes, txHash: hash ?? String(body.hash ?? '') });
       if (outcome === 'refused') {
         throw excluded(NodeClientError.TransactionInvalidError, bytes, `The network refused the transaction (${body.status_name ?? body.error ?? status})`);
       }
@@ -118,7 +141,9 @@ export function submissionService(submitUrl) {
         const why = body.error === 'submission_disabled' ? 'it does not accept transactions' : 'it is busy: try again';
         throw excluded(NodeClientError.ConnectionError, bytes, `The submit endpoint took nothing: ${why}`);
       }
-      throw new Error(`The submit endpoint could not say whether the transaction was included (${body.status_name ?? body.error ?? status}${body.hash ? `, hash ${body.hash}` : ''}): its coins stay booked until the wallet sees it or it expires`);
+      const reason = mismatch ? 'different transaction hash' : (body.status_name ?? body.error ?? status);
+      const lookup = hash ?? body.hash;
+      throw new Error(`The submit endpoint could not say whether the transaction was included (${reason}${lookup ? `, hash ${lookup}` : ''}): its coins stay booked until the wallet sees it or it expires`);
     },
     close: async () => {},
   };
