@@ -297,8 +297,8 @@ function stopDustRefresh(run) {
 
 function sessionFailed(run, error) {
   if (session !== run) return;
-  stopRun(run, { save: false });
   session = null;
+  void stopRun(run, { save: false });
   state.sync = { ...state.sync, status: 'error', error: String(error?.message ?? error) };
   publish();
   // Missing endpoints or project id, or a query the indexer does not offer,
@@ -352,6 +352,7 @@ async function stopRun(run, { save = true } = {}) {
   for (const t of run.timers) clearInterval(t);
   run.subscription?.unsubscribe();
   if (!run.wallet) return;
+  await previews.clear(run.wallet);
   if (save) await saveSnapshot(run);
   await Promise.race([run.wallet.stop().catch(() => {}), new Promise(r => setTimeout(r, 10000))]);
 }
@@ -360,8 +361,8 @@ async function stopSession({ save = true } = {}) {
   clearTimeout(retryTimer);
   const run = session;
   session = null;
-  await previews.clear(run?.network);
   if (run) await stopRun(run, { save });
+  else await previews.clear();
   state.sync = idleSync();
 }
 

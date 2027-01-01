@@ -81,16 +81,12 @@ export function DustPage({ state, overview, onBack }) {
     await review.discard();
   };
   const apply = async () => {
-    if (!review.canSubmit()) return;
+    if (busy) return;
     setError(null); setBusy('apply');
     try {
-      await ui('dustApply', { id: preview.id });
-      review.clear();
+      if (!await review.submit('dustApply')) return;
       toasts.add({ title: 'Submitted', description: 'The transaction was sent to the network.', variant: 'success' });
-    } catch (e) {
-      if (e.code === 'PreviewExpired') review.expire();
-      else setError(e.message);
-    } finally { setBusy(null); }
+    } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
 
   if (preview) {

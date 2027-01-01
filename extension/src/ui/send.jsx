@@ -238,18 +238,13 @@ export function Send({ state, overview, onBack, onDone }) {
     await review.discard();
   };
   const send = async () => {
-    if (!review.canSubmit()) return;
+    if (busy) return;
     setError(null); setBusy('send');
     try {
-      await ui('send', { id: preview.id });
-      review.clear();
+      if (!await review.submit('send')) return;
       toasts.add({ title: 'Submitted', description: 'The transaction was sent to the network.', variant: 'success' });
       onDone();
-    } catch (e) {
-      if (e.code === 'PreviewExpired') review.expire();
-      else setError(e.message);
-      setBusy(null);
-    }
+    } catch (e) { setError(e.message); } finally { setBusy(null); }
   };
 
   if (preview) {

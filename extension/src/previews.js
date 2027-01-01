@@ -2,10 +2,24 @@
 // submitter takes it, or cancellation gives the booked coins back to the SDK.
 const LIFETIME_MS = 10 * 60 * 1000;
 
+function expired() {
+  return Object.assign(new Error('This preview has expired. Review it again.'), { code: 'PreviewExpired' });
+}
+
+async function release(p) {
+  if (!p.recipe) return;
+  try { await p.wallet.facade.revert(p.recipe, 'cancelled'); } catch { /* the wallet may already be stopped */ }
+}
+
 export function makePreviews(isCurrent) {
   const held = new Map();
 
   function keep(entry, ttl) {
+    // A balance operation can finish after the session has closed.
+    if (!isCurrent(entry)) {
+      void release(entry);
+      throw expired();
+    }
     const id = crypto.randomUUID();
     const now = Date.now();
     const deadline = ttl == null ? Infinity : Date.parse(ttl);
@@ -22,10 +36,7 @@ export function makePreviews(isCurrent) {
     // the same release before trying to book these coins again.
     if (!p.releasing) {
       clearTimeout(p.timer);
-      p.releasing = Promise.resolve()
-        .then(() => p.recipe && p.wallet.facade.revert(p.recipe, 'cancelled'))
-        .catch(() => {})
-        .finally(() => held.delete(id));
+      p.releasing = Promise.resolve().then(() => release(p)).finally(() => held.delete(id));
     }
     await p.releasing;
   }
@@ -34,16 +45,14 @@ export function makePreviews(isCurrent) {
     const p = held.get(id);
     // Background timers can run late. Check the deadline on the action too.
     if (p && (Date.now() >= p.expiresAt || !isCurrent(p))) void drop(id);
-    if (!p || p.releasing || p.kind !== kind) {
-      throw Object.assign(new Error('This preview has expired. Review it again.'), { code: 'PreviewExpired' });
-    }
+    if (!p || p.releasing || p.kind !== kind) throw expired();
     held.delete(id);
     clearTimeout(p.timer);
     return p;
   }
 
-  async function clear(network) {
-    for (const [id, p] of held) if (!network || p.network === network) await drop(id);
+  async function clear(wallet) {
+    for (const [id, p] of [...held]) if (!wallet || p.wallet === wallet) await drop(id);
   }
 
   return { keep, drop, take, clear, get size() { return held.size; } };

@@ -49,11 +49,21 @@ export function useReview() {
     setPreview(next);
   }
 
-  function canSubmit() {
+  async function submit(action) {
     if (!preview || expired) return false;
-    if (Date.now() < preview.expiresAt) return true;
-    setExpired(true);
-    return false;
+    if (Date.now() >= preview.expiresAt) {
+      setExpired(true);
+      return false;
+    }
+    try {
+      await ui(action, { id: preview.id });
+      clear();
+      return true;
+    } catch (error) {
+      if (error.code !== 'PreviewExpired') throw error;
+      setExpired(true);
+      return false;
+    }
   }
 
   function clear() {
@@ -68,5 +78,5 @@ export function useReview() {
     if (id) return cancel(id);
   }
 
-  return { preview, expired, prepare, canSubmit, discard, clear, expire: () => setExpired(true) };
+  return { preview, expired, prepare, submit, discard };
 }

@@ -37,25 +37,34 @@ for (const kind of ['send', 'dust']) {
   });
 
   test(`${kind} releases once if expiry, cancellation and closing the wallet overlap`, async t => {
-    const { previews, keep, released } = setup(t);
+    const { previews, keep, released, wallet } = setup(t);
     const { id } = keep(kind);
     t.mock.timers.tick(10 * minute);
     assert.throws(() => previews.take(id, kind), { code: 'PreviewExpired' });
-    await Promise.all([previews.drop(id), previews.clear('dev'), previews.drop(id)]);
+    await Promise.all([previews.drop(id), previews.clear(wallet), previews.drop(id)]);
     assert.deepEqual(released, [kind]);
     assert.equal(previews.size, 0);
   });
 }
 
-test('a replaced wallet releases its own recipe while a mismatched action leaves the current one intact', async t => {
-  const { previews, keep, released, wallet } = setup(t);
-  const stale = previews.keep({ kind: 'send', wallet, network: 'old', recipe: 'stale' });
-  const current = keep('send');
+test('shutdown on the same network releases only the old wallet and rejects late builds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now });
+  const released = [];
+  const wallet = () => ({ facade: { revert: async recipe => { released.push(recipe); } } });
+  const old = wallet();
+  let current = old;
+  const previews = makePreviews(p => p.wallet === current);
+  const keep = (wallet, recipe) => previews.keep({ kind: 'send', wallet, network: 'dev', recipe });
+  const stale = keep(old, 'stale');
+  current = wallet();
+  const fresh = keep(current, 'fresh');
+  await previews.clear(old);
+  assert.throws(() => keep(old, 'late'), { code: 'PreviewExpired' });
   assert.throws(() => previews.take(stale.id, 'send'), { code: 'PreviewExpired' });
-  assert.throws(() => previews.take(current.id, 'dust'), { code: 'PreviewExpired' });
-  await previews.clear('old');
-  assert.equal(previews.take(current.id, 'send').recipe, 'send');
-  assert.deepEqual(released, ['stale']);
+  assert.throws(() => previews.take(fresh.id, 'dust'), { code: 'PreviewExpired' });
+  assert.equal(previews.take(fresh.id, 'send').recipe, 'fresh');
+  assert.equal(previews.size, 0);
+  assert.deepEqual(released, ['stale', 'late']);
 });
 
 test('an unpaid DUST estimate has a deadline and no reservation to revert', async t => {
