@@ -231,10 +231,12 @@ about the transaction's inputs. This is the contract such an endpoint follows:
 | 200 with `status_name` `panicked` or `outcome_unknown`, or no `height`; 502, 504, any other answer, no answer | it may or may not be in the chain | keeps the coins booked until sync sees it or it expires; the message gives `hash` when the answer has one |
 
 Incomplete or conflicting receipts leave the outcome undetermined. This includes
-a missing or invalid status, a rejection at a positive height, a different
-transaction hash, status `0xfffb` at any height, or `0xffff` in a block. The
+a missing or invalid status, a contradictory status name, a rejection at a
+positive height, a different transaction hash, status `0xfffb` at any height, or `0xffff` in a block. The
 wallet uses the local transaction hash for lookup when available, including
-when the connection drops. It never resubmits automatically.
+when the connection drops. It never resubmits automatically. Set the final
+submission URL directly. The wallet treats a redirect as undetermined to
+avoid forwarding the signed bytes again.
 
 The facade gives coins back only for an error that proves no block holds the
 transaction's effects, so such an answer reaches it as the node client's

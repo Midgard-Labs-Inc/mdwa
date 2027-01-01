@@ -40,11 +40,16 @@ const server = createServer(async (req, res) => {
     if (query.includes('__type')) return json(200, { data: { q: { fields: SERVED.Query.map(name => ({ name })) }, s: { fields: SERVED.Subscription.map(name => ({ name })) } } });
     return json(200, { data: { block: stub.genesis ? { hash: stub.genesis } : null } });
   }
-  if (req.url === '/submit') {
+  if (req.url === '/submit' || req.url === '/redirected') {
     assert.equal(req.headers['content-type'], 'application/octet-stream');
     assert.deepEqual(Buffer.concat(chunks), Buffer.from(tx.serialize()));
     stub.submissions++;
     if (!stub.submit) return res.destroy();
+    if (req.url === '/redirected') return json(200, { status: 0, height: 9 });
+    if (stub.submit[0] === 307 || stub.submit[0] === 308) {
+      res.writeHead(stub.submit[0], { location: '/redirected' });
+      return res.end();
+    }
     return json(...stub.submit);
   }
   json(404, {});
@@ -188,9 +193,22 @@ for (const [label, answer, expected] of [
   ['a malformed worker flag keeps them booked', receipt(2, 'failed', { worker_rejected: 'false' }), 'Undetermined'],
   ['a missing worker flag cannot establish failure', receipt(2, 'failed', { worker_rejected: undefined }), 'Undetermined'],
   ['a conflicting status name keeps them booked', receipt(2, 'success'), 'Undetermined'],
+  ['a success labelled as a failure is ambiguous', receipt(0, 'balance_check_failure'), 'Undetermined'],
+  ['a partial success labelled as a failure is ambiguous', receipt(1, 'decode'), 'Undetermined'],
+  ['an invalid status name cannot establish failure', receipt(2, 123), 'Undetermined'],
+  ['conflicting receipt and error fields are ambiguous', receipt(2, 'failed', { error: 'closed' }), 'Undetermined'],
+  ['an invalid hash cannot establish failure', receipt(2, 'failed', { hash: [txHash] }), 'Undetermined'],
+  ['a 503 after a worker disconnect is ambiguous', [503, { error: 'closed' }], 'Undetermined'],
   ['a conflicting code keeps them booked', receipt(2, 'failed', { code: 0 }), 'Undetermined'],
   ['a receipt for another transaction keeps them booked', receipt(2, 'failed', { hash: 'ab'.repeat(32) }), 'Undetermined'],
 ]) await ok(`submission: ${label}`, async () => assert.equal(await outcome(answer), expected));
+await ok('submission: redirects never send the signed bytes a second time', async () => {
+  for (const status of [307, 308]) {
+    const before = stub.submissions;
+    assert.equal(await outcome([status]), 'Undetermined');
+    assert.equal(stub.submissions, before + 1);
+  }
+});
 await ok('submission: an included transaction has a lookup hash even when the endpoint omits it', async () => {
   stub.submit = receipt(0, 'success', { hash: undefined });
   assert.equal((await service.submitTransaction(tx)).txHash, txHash);
