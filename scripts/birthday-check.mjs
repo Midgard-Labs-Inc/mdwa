@@ -70,8 +70,8 @@ const output = {
 const hash = '11'.repeat(32);
 const anchor = () => shieldedAnchor(indexer, TIP, 2000000n);
 const expected = { height: 14, eventId: output.id, mtIndex: 0n, protocolVersion: 2001100n };
-const withOutput = { zswapLedgerEvents: [output] };
-const empty = { zswapLedgerEvents: [] };
+const withOutput = { id: 101, zswapLedgerEvents: [output] };
+const empty = { id: 102, zswapLedgerEvents: [] };
 const page = (transactions, nextAfter, extra = {}) => ({
   data: { fenrirBlockTransactions: { transactions, nextAfter, generation: 0, blockHash: hash, ...extra } },
 });
@@ -84,8 +84,9 @@ await ok('ordinary blocks use the portable transaction query', async () => {
 });
 
 await ok('a busy block can put the wallet anchor on the fourth page', async () => {
-  const full = Array(100).fill(empty);
-  replies = [tooMany, page(full, 101), page(full, 205), page(full, 306), page([withOutput], null)];
+  // IDs increase but can have gaps. The cursor names the last transaction.
+  const full = last => page(Array.from({ length: 100 }, (_, i) => ({ ...empty, id: last - 99 + i })), last);
+  replies = [tooMany, full(101), full(205), full(306), page([{ ...withOutput, id: 307 }], null)];
   assert.deepEqual(await anchor(), expected);
   assert.deepEqual(pages.map(p => [p.h, p.after, p.generation]), [
     [14, null, null], [14, 101, 0], [14, 205, 0], [14, 306, 0],
@@ -96,6 +97,11 @@ for (const [label, reply] of [
   ['a new generation', page([empty], null, { generation: 1 })],
   ['a different block', page([empty], null, { blockHash: '22'.repeat(32) })],
   ['a stuck cursor', page([empty], 101)],
+  ['a cursor beyond the last transaction', page([empty], 104)],
+  ['a transaction repeated across pages', page([withOutput], null)],
+  ['transactions out of order', page([{ ...empty, id: 103 }, empty], null)],
+  ['an unsafe transaction id', page([{ ...empty, id: Number.MAX_SAFE_INTEGER + 1 }], null)],
+  ['a missing list of events', page([{ id: 102 }], null)],
   ['a missing cursor', page([empty], undefined)],
   ['a missing block', { data: { fenrirBlockTransactions: null } }],
   ['a rewind', { errors: [{ message: 'chain rewound', extensions: { code: 'CHAIN_REWOUND' } }] }],
@@ -111,7 +117,7 @@ await ok('the last output must still agree with the tree after paging', async ()
 });
 
 await ok('a malformed event id cannot become the wallet cursor', async () => {
-  replies = [tooMany, page([{ zswapLedgerEvents: [{ ...output, id: '713' }] }], null)];
+  replies = [tooMany, page([{ id: 1, zswapLedgerEvents: [{ ...output, id: '713' }] }], null)];
   await assert.rejects(anchor(), /event id/);
 });
 

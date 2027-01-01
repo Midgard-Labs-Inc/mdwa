@@ -117,7 +117,7 @@ const BLOCK_TRANSACTIONS = `query ($h: Int!) {
 }`;
 const TRANSACTION_PAGE = `query ($h: Int!, $after: Int, $generation: Int) {
   fenrirBlockTransactions(offset: { height: $h }, after: $after, generation: $generation, limit: 100) {
-    blockHash generation nextAfter transactions { ${EVENTS} }
+    blockHash generation nextAfter transactions { id ${EVENTS} }
   }
 }`;
 
@@ -149,9 +149,18 @@ async function* anchorPages(indexerHttp, h) {
     if (page.blockHash !== hash || page.generation !== generation) {
       throw new Error(`Block ${h} changed between transaction pages`);
     }
+    // Fenrir returns transactions in increasing ID order. IDs can have
+    // gaps, but a nonterminal cursor must name the last row we received.
+    let last = after ?? 0;
+    for (const tx of page.transactions) {
+      if (!Number.isSafeInteger(tx?.id) || tx.id <= last || !Array.isArray(tx.zswapLedgerEvents)) {
+        throw new Error(`Invalid transaction page entry for block ${h}`);
+      }
+      last = tx.id;
+    }
     const next = page.nextAfter;
-    if (next !== null && (!Number.isSafeInteger(next) || next <= (after ?? 0))) {
-      throw new Error(`Transaction page cursor did not advance for block ${h}`);
+    if (next !== null && next !== last) {
+      throw new Error(`Transaction page cursor does not match the last transaction for block ${h}`);
     }
     yield page.transactions;
     if (next === null) return;

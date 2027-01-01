@@ -386,9 +386,10 @@ flowchart TD
 - The anchor lookup first requests the block's transactions in one query.
   When the indexer returns `PAGE_REQUIRED`, the wallet reads
   `fenrirBlockTransactions` pages under the same 15-second deadline. Every
-  page must refer to the same block hash and generation, with a cursor that
-  advances until the last page. A missing page or a rewind triggers the
-  usual fallback to replay.
+  page must refer to the same block hash and generation. Transaction IDs
+  must increase and each continuation cursor must match the last ID on
+  that page. A missing page or rewind triggers the usual fallback to replay.
+  Run `npm run check:birthday` to exercise both lookup paths.
 - **Which birthday.** A new wallet is born at the chain's tip when it is created:
   its phrase was made just then, so nothing can have been sent to it before. A
   restored wallet has an optional **Wallet birthday** date. Left empty, it scans
