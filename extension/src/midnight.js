@@ -822,7 +822,7 @@ const dappFields = meta => ({
  *  site and never submits: the SDK only records it once it releases the
  *  offer's coins, and then under its bytes, so it is shown by its first
  *  identifier, as 'offered' until then and 'expired' after. */
-export function historyItem(entry, { lifecycle = [], mine = null, meta = null }) {
+export function historyItem(entry, { lifecycle = [], mine = null, meta = null, time = historyTime(entry, meta) }) {
   const totals = new Map();
   const add = (kind, type, amount) => {
     const key = `${kind}:${type}`;
@@ -864,7 +864,7 @@ export function historyItem(entry, { lifecycle = [], mine = null, meta = null })
     hash: isTxHash(entry.hash) ? entry.hash : (meta?.id ?? entry.identifiers[0] ?? entry.hash),
     status,
     partial: entry.status === 'PARTIAL_SUCCESS',
-    time: historyTime(entry, meta),
+    time,
     block: finalized?.height ?? null,
     kind: meta?.kind ?? derived,
     ...(meta?.kind === 'dust' && meta.action ? { action: meta.action } : {}),
@@ -932,8 +932,8 @@ export async function historyPage(wallet, state, txMeta, offset, limit) {
   const rows = await historyRows(wallet, txMeta, true);
   const lifecycle = state?.lifecycle ?? [];
   const mine = ownAddresses(wallet, state);
-  const items = rows.slice(offset, offset + limit).map(({ entry, meta }) =>
-    entry ? historyItem(entry, { lifecycle, mine, meta }) : offerItem(meta.id, meta));
+  const items = rows.slice(offset, offset + limit).map(({ entry, meta, time }) =>
+    entry ? historyItem(entry, { lifecycle, mine, meta, time }) : offerItem(meta.id, meta));
   return { total: rows.length, items };
 }
 

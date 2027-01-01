@@ -32,11 +32,15 @@ test('every page matches the full activity list, including stable ties, pending 
   const wallet = history(entries);
   const all = await midnight.historyItems(wallet, null, meta);
   assert.equal(all.length, 44);
+  // Pending goes first. Entry 3 uses its final block time and ties keep SDK order.
+  const first = await midnight.historyPage(wallet, null, meta, 0, 9);
+  assert.deepEqual(first.items.map(item => item.hash), [
+    hash(51), hash(3), 'id-53', 'offer', ...[6, 13, 20, 27, 34].map(hash),
+  ]);
   assert.equal(all[0].status, 'pending');
   assert.equal(all[1].block, 31);
   assert.equal(all[2].status, 'expired');
   assert.equal(all[3].hash, 'offer');
-  assert.deepEqual(all.filter(i => i.time === 6).map(i => i.hash), [6, 13, 20, 27, 34].map(hash));
   assert.equal(all.find(i => i.hash === hash(6)).partial, true);
   assert.deepEqual(all.find(i => i.hash === hash(1)).deltas.map(d => d.amount), ['-4', '-2']);
   for (const limit of [1, 8, 50]) {
@@ -51,9 +55,10 @@ test('every page matches the full activity list, including stable ties, pending 
 });
 
 test('one activity page formats only its visible rows, and a detail reads a single snapshot', async () => {
-  let amounts = 0;
+  let amounts = 0, timestamps = 0;
   const entries = Array.from({ length: 2000 }, (_, i) => ({
     ...entry(i),
+    get timestamp() { timestamps++; return new Date(i); },
     shielded: { receivedCoins: [{ type: 'A', get value() { amounts++; return 1n; } }] },
   }));
   const wallet = history(entries);
@@ -61,6 +66,7 @@ test('one activity page formats only its visible rows, and a detail reads a sing
   assert.equal(page.items.length, 8);
   assert.equal(page.total, entries.length);
   assert.equal(amounts, 8);
+  assert.equal(timestamps, entries.length);
   assert.equal(wallet.reads, 1);
   const detail = await midnight.historyDetail(wallet, null, 'id-7');
   assert.equal(detail.hash, hash(7));
