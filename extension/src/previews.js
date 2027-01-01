@@ -44,8 +44,11 @@ export function makePreviews(isCurrent) {
   function take(id, kind) {
     const p = held.get(id);
     // Background timers can run late. Check the deadline on the action too.
-    if (p && (Date.now() >= p.expiresAt || !isCurrent(p))) void drop(id);
     if (!p || p.releasing || p.kind !== kind) throw expired();
+    if (Date.now() >= p.expiresAt || !isCurrent(p)) {
+      void drop(id);
+      throw expired();
+    }
     held.delete(id);
     clearTimeout(p.timer);
     return p;

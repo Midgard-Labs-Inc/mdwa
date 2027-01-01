@@ -446,12 +446,13 @@ export function makeConnector(engine) {
     // ----------------------------------------------- transactions (step 2) ---
     /** Signs, proves and binds an approved preview; returns the sealed hex. */
     complete: async ({ id, origin, ticket }) => {
-      const p = takePreview(id, 'dapp');
-      if (p.origin !== origin) {
-        await p.wallet.facade.revert(p.recipe, 'wrong site').catch(() => {});
-        throw fail('InvalidRequest', 'This request belongs to another site');
-      }
+      // Waiting for the wallet can outlast the preview. Check it when the slot opens.
       return withBusy('dapp', 'proving', async stage => {
+        const p = takePreview(id, 'dapp');
+        if (p.origin !== origin) {
+          await p.wallet.facade.revert(p.recipe, 'wrong site').catch(() => {});
+          throw fail('InvalidRequest', 'This request belongs to another site');
+        }
         const finalized = await midnight.sealRecipe(p.wallet, p.recipe, { onStage: stage });
         const bytes = finalized.serialize();
         // Noted now, so the history names the site and what the transaction
@@ -459,7 +460,7 @@ export function makeConnector(engine) {
         const ids = midnight.ledgerTransaction(finalized).identifiers();
         await noteTransaction(p.network, ids, { ...noteOf(p), id: ids[0], ids, size: bytes.length });
         return { tx: hex(bytes) };
-      }, { wait: true, ticket });
+      }, { wait: true, ticket }).finally(() => dropPreview(id));
     },
     cancel: async ({ id }) => { await dropPreview(String(id)); return {}; },
 

@@ -65,7 +65,7 @@ function Review({ action, preview }) {
 export function DustPage({ state, overview, onBack }) {
   const toasts = useKumoToastManager();
   const review = useReview();
-  const { preview, expired } = review;
+  const { preview, expired, needsReview } = review;
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
 
@@ -90,7 +90,7 @@ export function DustPage({ state, overview, onBack }) {
   };
 
   if (preview) {
-    const refresh = (expired || !preview.canPay) && busy !== 'apply';
+    const refresh = (needsReview || !preview.canPay) && busy !== 'apply';
     return (
       <Screen>
         <PageHeader title="Review" onBack={discard} />
@@ -103,7 +103,7 @@ export function DustPage({ state, overview, onBack }) {
         <ActionFooter
           secondary={<SecondaryButton type="button" disabled={!!busy} onClick={discard}>Edit</SecondaryButton>}
           primary={refresh
-            ? <PrimaryButton loading={!!busy} disabled={!!busy} onClick={() => stage(preview.action)}>{expired ? 'Review again' : 'Check again'}</PrimaryButton>
+            ? <PrimaryButton loading={!!busy} disabled={!!busy} onClick={() => stage(preview.action)}>{needsReview ? 'Review again' : 'Check again'}</PrimaryButton>
             : <PrimaryButton loading={!!busy} disabled={!!busy} onClick={apply}>{ACTIONS[preview.action].confirm}</PrimaryButton>} />
       </Screen>
     );

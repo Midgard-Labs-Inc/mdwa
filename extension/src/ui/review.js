@@ -12,7 +12,7 @@ export const reviewBy = preview => new Date(preview.expiresAt).toLocaleString('e
 
 export function useReview() {
   const [preview, setPreview] = useState(null);
-  const [expired, setExpired] = useState(false);
+  const [reason, setReason] = useState(null);
   const held = useRef(null);
   const mounted = useRef(false);
 
@@ -25,9 +25,9 @@ export function useReview() {
   }, []);
 
   useEffect(() => {
-    if (!preview) return;
-    const check = () => { if (Date.now() >= preview.expiresAt) setExpired(true); };
-    const timer = setTimeout(() => setExpired(true), Math.max(0, preview.expiresAt - Date.now()));
+    if (!preview || reason) return;
+    const check = () => { if (Date.now() >= preview.expiresAt) setReason('expired'); };
+    const timer = setTimeout(() => setReason('expired'), Math.max(0, preview.expiresAt - Date.now()));
     // A popup or side panel can resume after its timers were suspended.
     window.addEventListener('focus', check);
     document.addEventListener('visibilitychange', check);
@@ -36,7 +36,7 @@ export function useReview() {
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [preview]);
+  }, [preview, reason]);
 
   async function prepare(build) {
     if (held.current) await cancel(held.current);
@@ -45,14 +45,14 @@ export function useReview() {
     const next = await build();
     if (!mounted.current) return cancel(next.id);
     held.current = next.id;
-    setExpired(Date.now() >= next.expiresAt);
+    setReason(Date.now() >= next.expiresAt ? 'expired' : null);
     setPreview(next);
   }
 
   async function submit(action) {
-    if (!preview || expired) return false;
+    if (!preview || reason) return false;
     if (Date.now() >= preview.expiresAt) {
-      setExpired(true);
+      setReason('expired');
       return false;
     }
     try {
@@ -60,16 +60,21 @@ export function useReview() {
       clear();
       return true;
     } catch (error) {
-      if (error.code !== 'PreviewExpired') throw error;
-      setExpired(true);
-      return false;
+      // Only a busy refusal guarantees that the worker still holds the recipe.
+      if (error.code === 'WalletBusy') throw error;
+      if (error.code === 'PreviewExpired') {
+        setReason('expired');
+        return false;
+      }
+      setReason('failed');
+      throw new Error(`${error.message} Check Activity before trying again.`, { cause: error });
     }
   }
 
   function clear() {
     held.current = null;
     setPreview(null);
-    setExpired(false);
+    setReason(null);
   }
 
   function discard() {
@@ -78,5 +83,5 @@ export function useReview() {
     if (id) return cancel(id);
   }
 
-  return { preview, expired, prepare, submit, discard };
+  return { preview, expired: reason === 'expired', needsReview: !!reason, prepare, submit, discard };
 }

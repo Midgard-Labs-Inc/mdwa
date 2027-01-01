@@ -305,6 +305,9 @@ sequenceDiagram
   as **Review by**. Cancellation or expiry releases the reservation. The
   worker checks the deadline again when it takes the preview, even if a timer
   was delayed. **Review again** prepares a new preview for confirmation.
+  A busy refusal leaves the preview available. If signing or submission
+  fails, check Activity before preparing another transaction. A dApp approval
+  waits for the wallet before taking its preview and keeps the same deadline.
 
 ### An indexer that rewinds
 
@@ -693,6 +696,7 @@ its arguments.
 | --- | --- |
 | `npm run check:custom` | the code for your own networks under Node against an in-process stub indexer and submit endpoint, without network: definitions and their validation, the page policy check, when a built-in network can connect and where a project id goes, the chain-identity check, the start-up check per DUST switch, the HTTP submission answers as the facade classifies them, the stand-in DUST wallet against the SDK's interface and "synced" |
 | `npm run check:birthday` | where a wallet birthday lands, under Node against an in-process stub indexer: a new wallet at the tip, a creation time or a restore's date at the last block at or before it, the start and the tip at either end, the stored date first on the shared wallet's later networks |
+| `npm run check:previews` | Send, DUST and dApp deadlines, cancellation races and wallet changes with a controlled clock |
 | `npm run check:requests` | what a page may ask beyond the connector API, under Node without network: which networks a connect names by network id and endpoint, the label rules applied to a page's token label, and the shielded coins of the wallet a transaction spends and receives, on a transaction built with the ledger |
 | `npm run check:rewind` | an indexer's `CHAIN_REWOUND`, under Node against an in-process stub of its GraphQL WebSocket: the SDK's unshielded sync, wrapped as the wallet wraps it, stops quietly and tells the engine once; any other error still fails it for the SDK's retry |
 | `npm run smoke` | the engine's Midnight logic under Node against a real network: a fresh phrase born at the tip, sync, addresses, balances, snapshot and resume of all three parts; with a funded seed (scanned from the start), sends and DUST registration |
@@ -767,6 +771,7 @@ The test dApp is described in [dApp connector](dapp-connector.md#the-local-test-
 | `extension/src/background.js` | service worker: connector routing, permissions, approval windows, offscreen lifecycle |
 | `extension/src/offscreen.js` | hosts and relays to the engine worker |
 | `extension/src/engine-worker.js` | the engine: state, sessions, snapshots, the `ui` and `connector` tables |
+| `extension/src/previews.js`, `extension/src/ui/review.js` | worker reservations and popup review deadlines for Send and DUST |
 | `extension/src/midnight.js` | everything that talks to the wallet SDK: facade (with the projections DUST sync and the birthday start), sync state, send, DUST, history, transaction descriptions, provers |
 | `extension/src/custom.js` | your own networks: their definition and chain identity, the stand-in DUST wallet, HTTP submission |
 | `extension/src/birthday.js` | the wallet birthday: dates to blocks, the shielded anchor and collapsed update, the indexer's query check |

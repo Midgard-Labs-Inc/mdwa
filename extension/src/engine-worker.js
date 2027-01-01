@@ -413,16 +413,16 @@ function releaseBusy() {
   state.waiting = busyWaiters.map(w => w.ticket);
   publish();
 }
-/** Takes the busy slot for `fn`, which gets a function to report its stage. */
 /** What a transfer sends to others, as noted for the history (see midnight.historyItem). */
 const sentOf = outputs => outputs
   .filter(o => o.recipient !== state.addresses?.shielded && o.recipient !== state.addresses?.unshielded)
   .map(o => ({ kind: o.kind, type: o.type, amount: o.amount }));
 
+/** Takes the busy slot for `fn`, which gets a function to report its stage. */
 async function withBusy(kind, stage, fn, { wait = false, ticket = null } = {}) {
   const take = () => { state.busy = { kind, stage, startedAt: Date.now(), ...(ticket ? { ticket } : {}) }; };
   if (!state.busy) take();
-  else if (!wait) throw new Error('The wallet is busy with another transaction');
+  else if (!wait) throw Object.assign(new Error('The wallet is busy with another transaction'), { code: 'WalletBusy' });
   else {
     await new Promise((resolve, reject) => {
       const waiter = { ticket, take: () => { clearTimeout(waiter.timer); take(); resolve(); } };

@@ -191,7 +191,7 @@ export function Send({ state, overview, onBack, onDone }) {
   const toasts = useKumoToastManager();
   const [recipients, setRecipients] = useState(() => [newRecipient()]);
   const review = useReview();
-  const { preview, expired } = review;
+  const { preview, expired, needsReview } = review;
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const labels = useTokenLabels(state.network);
@@ -259,7 +259,7 @@ export function Send({ state, overview, onBack, onDone }) {
         </Viewport>
         <ActionFooter
           secondary={<SecondaryButton type="button" disabled={!!busy} onClick={edit}>Edit</SecondaryButton>}
-          primary={expired && busy !== 'send'
+          primary={needsReview && busy !== 'send'
             ? <PrimaryButton loading={!!busy} disabled={!!busy} onClick={prepare}>Review again</PrimaryButton>
             : <PrimaryButton icon={PaperPlaneTiltIcon} loading={busy === 'send'} disabled={!!busy} onClick={send}>Send</PrimaryButton>} />
       </Screen>

@@ -2,6 +2,7 @@
 // Run with npm run check:previews. No browser, network or wallet required.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { makeConnector } from '../extension/src/connector.js';
 import { makePreviews } from '../extension/src/previews.js';
 
 const now = Date.UTC(2026, 0, 1, 12);
@@ -73,4 +74,31 @@ test('an unpaid DUST estimate has a deadline and no reservation to revert', asyn
   assert.equal(estimate.expiresAt, now + 10 * minute);
   await previews.drop(estimate.id);
   assert.deepEqual(released, []);
+});
+
+test('an approved dApp preview can expire while waiting for the wallet', async t => {
+  const { previews, keep, released } = setup(t);
+  const preview = keep('dapp');
+  const connector = makeConnector({
+    takePreview: previews.take, dropPreview: previews.drop,
+    async withBusy(kind, stage, run) {
+      t.mock.timers.setTime(preview.expiresAt);
+      return run();
+    },
+  });
+  await assert.rejects(connector.complete(preview), { code: 'PreviewExpired' });
+  assert.deepEqual(released, ['dapp']);
+  assert.equal(previews.size, 0);
+});
+
+test('a failed dApp wait releases its reservation without signing', async t => {
+  const { previews, keep, released } = setup(t);
+  const preview = keep('dapp');
+  const connector = makeConnector({
+    takePreview: previews.take, dropPreview: previews.drop,
+    async withBusy() { throw new Error('wallet busy'); },
+  });
+  await assert.rejects(connector.complete(preview), /wallet busy/);
+  assert.deepEqual(released, ['dapp']);
+  assert.equal(previews.size, 0);
 });
