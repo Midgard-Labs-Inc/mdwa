@@ -12,6 +12,7 @@
     "check:rewind": "node scripts/rewind-check.mjs",
     "check:requests": "node scripts/requests-check.mjs",
     "check:coins": "node scripts/coins-check.mjs",
+    "check:history": "node --test scripts/history-check.mjs",
     "check:browser": "node scripts/build-extension.mjs && node scripts/browser-check.mjs",
     "dapp": "node dapp/serve.mjs",
     "dapp:contract": "node dapp/compile.mjs",

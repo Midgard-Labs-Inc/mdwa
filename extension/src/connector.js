@@ -371,17 +371,14 @@ export function makeConnector(engine) {
       if (!Number.isSafeInteger(pageNumber) || pageNumber < 0) throw fail('InvalidRequest', 'pageNumber is a whole number from 0');
       if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000) throw fail('InvalidRequest', 'pageSize is a whole number from 1 to 1000');
       const { wallet, s } = await ready();
-      const entries = new Map((await wallet.facade.getAllFromTxHistory()).map(e => [e.hash, e]));
-      const items = (await midnight.historyItems(wallet, s, await txMeta())).filter(i => i.status !== 'offered' && i.status !== 'expired');
-      const execution = entry => (entry?.status === 'FAILURE' ? { 0: 'Failure' } : { 0: 'Success' });
-      return items.slice(pageNumber * pageSize, (pageNumber + 1) * pageSize).map(item => {
-        const entry = entries.get(item.hash);
+      const page = await midnight.transactionPage(wallet, s, await txMeta(), pageNumber * pageSize, pageSize);
+      return page.map(({ entry, status }) => {
         let txStatus;
-        if (item.status === 'pending') txStatus = { status: 'pending' };
-        else if (item.status === 'confirmed') txStatus = { status: 'confirmed', executionStatus: {} };
-        else if (item.status === 'failed' && entry?.lifecycle?.status === 'rejected') txStatus = { status: 'discarded' };
-        else txStatus = { status: 'finalized', executionStatus: execution(entry) };
-        return { txHash: item.hash, txStatus };
+        if (status === 'pending') txStatus = { status: 'pending' };
+        else if (status === 'confirmed') txStatus = { status: 'confirmed', executionStatus: {} };
+        else if (entry.lifecycle?.status === 'rejected') txStatus = { status: 'discarded' };
+        else txStatus = { status: 'finalized', executionStatus: { 0: entry.status === 'FAILURE' ? 'Failure' : 'Success' } };
+        return { txHash: entry.hash, txStatus };
       });
     },
 

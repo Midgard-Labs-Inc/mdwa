@@ -817,8 +817,7 @@ const ui = {
   },
   history: async ({ offset = 0, limit = 50 } = {}) => {
     const { wallet: w, s } = await live();
-    const items = await midnight.historyItems(w, s, await txMeta());
-    return { total: items.length, items: items.slice(Number(offset), Number(offset) + Number(limit)) };
+    return midnight.historyPage(w, s, await txMeta(), Number(offset), Number(limit));
   },
   txDetail: async ({ hash }) => {
     const { wallet: w, s } = await live();

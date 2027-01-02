@@ -556,7 +556,10 @@ flowchart LR
   and decays slowly. A first registration pays its fee from the DUST its own
   NIGHT has generated; when that is not enough yet, the page says so and
   Register stays disabled until it is.
-- **Activity.** History comes from the SDK. Each transaction shows its signed
+- **Activity.** History comes from the SDK. Each page or detail reads the
+  history once. The wallet sorts by time before computing changes for the
+  visible rows. The connector needs only transaction hashes and statuses.
+  Each transaction in the popup shows its signed
   change per token, shielded tokens tagged, and DUST as the fee it paid. A
   transaction made by the wallet is labelled with what it was, and a dApp's with
   its site. Status is pending, confirmed, finalized or failed. A swap offer a
@@ -692,6 +695,7 @@ its arguments.
 | `npm run check:birthday` | where a wallet birthday lands, under Node against an in-process stub indexer: a new wallet at the tip, a creation time or a restore's date at the last block at or before it, the start and the tip at either end, the stored date first on the shared wallet's later networks |
 | `npm run check:requests` | what a page may ask beyond the connector API, under Node without network: which networks a connect names by network id and endpoint, the label rules applied to a page's token label, and the shielded coins of the wallet a transaction spends and receives, on a transaction built with the ledger |
 | `npm run check:rewind` | an indexer's `CHAIN_REWOUND`, under Node against an in-process stub of its GraphQL WebSocket: the SDK's unshielded sync, wrapped as the wallet wraps it, stops quietly and tells the engine once; any other error still fails it for the SDK's retry |
+| `npm run check:history` | popup and connector pages, offer visibility and single-read details using a local SDK fixture |
 | `npm run smoke` | the engine's Midnight logic under Node against a real network: a fresh phrase born at the tip, sync, addresses, balances, snapshot and resume of all three parts; with a funded seed (scanned from the start), sends and DUST registration |
 | `npm run check:browser` | the built extension in a browser: the engine boots under the extension's policy, a wallet on Preview syncs, lock and unlock work, the same wallet opens on Preprod without a password, removing it works, the WASM prover proves in a worker |
 | `npm run check:connector` | the built extension and the test dApp in a browser, through most of the standard connector API, answering the approval windows (`--prover server` proves with the proof server, `--profile-root` picks where its throwaway profile goes) |

@@ -822,7 +822,7 @@ const dappFields = meta => ({
  *  site and never submits: the SDK only records it once it releases the
  *  offer's coins, and then under its bytes, so it is shown by its first
  *  identifier, as 'offered' until then and 'expired' after. */
-export function historyItem(entry, { lifecycle = [], mine = null, meta = null }) {
+export function historyItem(entry, { lifecycle = [], mine = null, meta = null, time = historyTime(entry, meta) }) {
   const totals = new Map();
   const add = (kind, type, amount) => {
     const key = `${kind}:${type}`;
@@ -850,7 +850,6 @@ export function historyItem(entry, { lifecycle = [], mine = null, meta = null })
   if (paidHere && fee) add('dust', 'dust', -BigInt(fee));
   const deltas = [...totals.values()].filter(d => d.amount !== 0n).map(d => ({ ...d, amount: d.amount.toString() }));
   const finalized = entry.lifecycle?.status === 'finalized' ? entry.lifecycle.finalizedBlock : undefined;
-  const when = finalized?.timestamp ?? entry.timestamp ?? entry.lifecycle?.submittedAt ?? entry.lifecycle?.rejectedAt;
   // Without a note from the wallet itself, the kind is read off the deltas:
   // tokens out is a send, tokens in a receive; anything else (a contract call
   // paid in DUST, a registration made elsewhere) is 'other'.
@@ -865,7 +864,7 @@ export function historyItem(entry, { lifecycle = [], mine = null, meta = null })
     hash: isTxHash(entry.hash) ? entry.hash : (meta?.id ?? entry.identifiers[0] ?? entry.hash),
     status,
     partial: entry.status === 'PARTIAL_SUCCESS',
-    time: when ? new Date(when).getTime() : (meta?.at ?? null),
+    time,
     block: finalized?.height ?? null,
     kind: meta?.kind ?? derived,
     ...(meta?.kind === 'dust' && meta.action ? { action: meta.action } : {}),
@@ -885,45 +884,86 @@ const offerItem = (id, meta) => ({
   deltas: meta.deltas ?? [], fee: meta.fee ?? null, origin: meta.origin ?? null, identifiers: meta.ids ?? [id],
 });
 
-/**
- * The SDK's history, newest first, as history items. Entries the SDK keys by
- * serialized bytes are transactions that never left the wallet (a preview
- * the user cancelled, a request a site's user rejected, a proof that
- * failed): the SDK records their coins' release as a rejection, but they are
- * not transactions anyone saw, so they are left out. Swap offers are the
- * exception: they are kept, by identifier, with the offers the SDK has not
- * recorded yet.
- */
-export async function historyItems(wallet, state, txMeta = {}) {
+function historyTime(entry, meta) {
+  const finalized = entry.lifecycle?.status === 'finalized' ? entry.lifecycle.finalizedBlock : undefined;
+  const when = finalized?.timestamp ?? entry.timestamp ?? entry.lifecycle?.submittedAt ?? entry.lifecycle?.rejectedAt;
+  if (!when) return meta?.at ?? null;
+  return when instanceof Date ? when.getTime() : new Date(when).getTime();
+}
+
+function metadata(entry, txMeta) {
+  if (txMeta[entry.hash]) return txMeta[entry.hash];
+  for (const id of entry.identifiers) if (txMeta[id]) return txMeta[id];
+  return null;
+}
+
+function ownAddresses(wallet, state) {
+  if (!state) return null;
+  const address = state.unshielded.address;
+  return new Set([address.hexString, MidnightBech32m.encode(wallet.networkId, address).asString()]);
+}
+
+// The SDK also records released previews under their serialized bytes. Only
+// the popup displays offers, including those with no SDK entry yet. Resolve
+// visibility and order before reading any coin amounts or computing deltas.
+async function historyRows(wallet, txMeta, includeOffers) {
   const entries = await wallet.facade.getAllFromTxHistory();
-  const lifecycle = state?.lifecycle ?? [];
-  const mine = state ? new Set([state.unshielded.address.hexString, MidnightBech32m.encode(wallet.networkId, state.unshielded.address).asString()]) : null;
-  const metaFor = e => txMeta[e.hash] ?? e.identifiers.map(id => txMeta[id]).find(Boolean) ?? null;
-  const items = [];
+  const rows = [];
   const recorded = new Set();
-  for (const e of entries) {
-    const meta = metaFor(e);
-    if (!isTxHash(e.hash) && meta?.kind !== 'offer') continue;
-    if (meta?.kind === 'offer') recorded.add(meta.id);
-    items.push(historyItem(e, { lifecycle, mine, meta }));
+  for (const entry of entries) {
+    const meta = metadata(entry, txMeta);
+    const offer = includeOffers && meta?.kind === 'offer';
+    if (!isTxHash(entry.hash) && !offer) continue;
+    if (offer) recorded.add(meta.id);
+    rows.push({ entry, meta, time: historyTime(entry, meta) });
   }
-  for (const [id, meta] of Object.entries(txMeta)) {
-    if (meta.kind === 'offer' && meta.id === id && !recorded.has(id)) items.push(offerItem(id, meta));
+  if (includeOffers) {
+    for (const [id, meta] of Object.entries(txMeta)) {
+      if (meta.kind === 'offer' && meta.id === id && !recorded.has(id)) {
+        rows.push({ entry: null, meta, time: meta.at ?? null });
+      }
+    }
   }
-  return items.sort((a, b) => (b.time ?? Infinity) - (a.time ?? Infinity));
+  return rows.sort((a, b) => (b.time ?? Infinity) - (a.time ?? Infinity));
+}
+
+/** Activity page and total from the same history read. */
+export async function historyPage(wallet, state, txMeta, offset, limit) {
+  const rows = await historyRows(wallet, txMeta, true);
+  const lifecycle = state?.lifecycle ?? [];
+  const mine = ownAddresses(wallet, state);
+  const items = rows.slice(offset, offset + limit).map(({ entry, meta, time }) =>
+    entry ? historyItem(entry, { lifecycle, mine, meta, time }) : offerItem(meta.id, meta));
+  return { total: rows.length, items };
+}
+
+/** The full activity list, newest first. */
+export async function historyItems(wallet, state, txMeta = {}) {
+  return (await historyPage(wallet, state, txMeta, 0, Infinity)).items;
+}
+
+/** The connector only needs the SDK entries and their current statuses. */
+export async function transactionPage(wallet, state, txMeta, offset, limit) {
+  const rows = await historyRows(wallet, txMeta, false);
+  return rows.slice(offset, offset + limit).map(({ entry }) => ({
+    entry, status: historyStatus(entry, state?.lifecycle ?? []),
+  }));
 }
 
 /** Everything the SDK has on one history entry, as JSON. */
 export async function historyDetail(wallet, state, hashOrId, txMeta = {}) {
   const entries = await wallet.facade.getAllFromTxHistory();
-  const entry = entries.find(e => e.hash === hashOrId || e.identifiers.includes(hashOrId));
+  // A released preview can share an identifier with a visible transaction.
+  const entry = entries.find(e =>
+    (e.hash === hashOrId || e.identifiers.includes(hashOrId)) &&
+    (isTxHash(e.hash) || metadata(e, txMeta)?.kind === 'offer'));
   if (!entry) {
     // An offer the SDK has not recorded is known only from the wallet's note.
     const meta = txMeta[hashOrId];
     return meta?.kind === 'offer' ? { ...offerItem(meta.id, meta), size: meta.size ?? null, raw: null, described: null } : null;
   }
-  const item = (await historyItems(wallet, state, txMeta)).find(i => i.identifiers.some(id => entry.identifiers.includes(id)) || i.hash === entry.hash);
-  if (!item) return null;
+  const meta = metadata(entry, txMeta);
+  const item = historyItem(entry, { lifecycle: state?.lifecycle, mine: ownAddresses(wallet, state), meta });
   const lifecycle = (state?.lifecycle ?? []).find(l => l.identifiers.some(id => entry.identifiers.includes(id)));
   let raw = null, size = null, described = null;
   const handle = lifecycle?.transaction?._tag === 'Some' ? lifecycle.transaction.value : null;
