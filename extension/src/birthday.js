@@ -22,15 +22,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A GraphQL query against the indexer's HTTP endpoint. A GraphQL error is
  *  thrown with the indexer's own message. */
-export async function gql(indexerHttp, query, variables = {}) {
+export async function gql(indexerHttp, query, variables = {}, signal = AbortSignal.timeout(TIMEOUT_MS)) {
   const response = await fetch(indexerHttp, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(TIMEOUT_MS),
+    body: JSON.stringify({ query, variables }), signal,
   });
   const text = await response.text();
   let body;
   try { body = JSON.parse(text); } catch { throw new Error(`The indexer answered ${response.status}: ${text.slice(0, 200)}`); }
-  if (body.errors?.length) throw new Error(body.errors.map(e => e.message).join('; '));
+  if (body.errors?.length) {
+    const error = new Error(body.errors.map(e => e.message).join('; '));
+    if (body.errors.length === 1) error.code = body.errors[0].extensions?.code;
+    throw error;
+  }
   if (!response.ok) throw new Error(`The indexer answered ${response.status}`);
   return body.data;
 }
@@ -107,6 +111,63 @@ export async function birthdayBlock(indexerHttp, instant = null) {
   return { height: at.height, time: at.timestamp };
 }
 
+const EVENTS = 'zswapLedgerEvents { id raw protocolVersion }';
+const BLOCK_TRANSACTIONS = `query ($h: Int!) {
+  block(offset: { height: $h }) { transactions { ${EVENTS} } }
+}`;
+const TRANSACTION_PAGE = `query ($h: Int!, $after: Int, $generation: Int) {
+  fenrirBlockTransactions(offset: { height: $h }, after: $after, generation: $generation, limit: 100) {
+    blockHash generation nextAfter transactions { id ${EVENTS} }
+  }
+}`;
+
+// Keep the portable query for ordinary blocks. Fenrir advertises the page
+// boundary explicitly. Read one page at a time under a single deadline.
+async function* anchorPages(indexerHttp, h) {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  try {
+    const data = await gql(indexerHttp, BLOCK_TRANSACTIONS, { h }, signal);
+    yield data.block?.transactions ?? [];
+    return;
+  } catch (error) {
+    if (error.code !== 'PAGE_REQUIRED') throw error;
+  }
+
+  let after = null;
+  let generation = null;
+  let hash = null;
+  for (;;) {
+    const data = await gql(indexerHttp, TRANSACTION_PAGE, { h, after, generation }, signal);
+    const page = data?.fenrirBlockTransactions;
+    if (!page || !Array.isArray(page.transactions) || !page.transactions.length || page.transactions.length > 100 ||
+        !Number.isSafeInteger(page.generation) || page.generation < 0 ||
+        typeof page.blockHash !== 'string' || !/^[0-9a-f]{64}$/i.test(page.blockHash)) {
+      throw new Error(`Invalid transaction page for block ${h}`);
+    }
+    hash ??= page.blockHash;
+    generation ??= page.generation;
+    if (page.blockHash !== hash || page.generation !== generation) {
+      throw new Error(`Block ${h} changed between transaction pages`);
+    }
+    // Fenrir returns transactions in increasing ID order. IDs can have
+    // gaps, but a nonterminal cursor must name the last row we received.
+    let last = after ?? 0;
+    for (const tx of page.transactions) {
+      if (!Number.isSafeInteger(tx?.id) || tx.id <= last || !Array.isArray(tx.zswapLedgerEvents)) {
+        throw new Error(`Invalid transaction page entry for block ${h}`);
+      }
+      last = tx.id;
+    }
+    const next = page.nextAfter;
+    if (next !== null && next !== last) {
+      throw new Error(`Transaction page cursor does not match the last transaction for block ${h}`);
+    }
+    yield page.transactions;
+    if (next === null) return;
+    after = next;
+  }
+}
+
 /**
  * The anchor a shielded wallet born at block `height` starts from:
  * `{ height, eventId, mtIndex, protocolVersion }` for the last zswap output
@@ -129,15 +190,18 @@ export async function shieldedAnchor(indexerHttp, height, forkV9) {
   const end = at.zswapEndIndex;
   if (!end) return null;
   const leafHeight = await lowestWhere(0, at.height, async h => (await block(indexerHttp, h)).zswapEndIndex >= end);
-  const data = await gql(indexerHttp,
-    'query ($h: Int!) { block(offset: { height: $h }) { transactions { zswapLedgerEvents { id raw protocolVersion } } } }', { h: leafHeight });
   let anchor = null;
-  for (const tx of data.block?.transactions ?? []) {
-    for (const e of tx.zswapLedgerEvents ?? []) {
-      const Ledger = BigInt(e.protocolVersion) >= forkV9 ? ledger : ledgerV8;
-      const event = Ledger.Event.deserialize(hexBytes(e.raw));
-      if (event.content.tag === 'zswapOutput' && (!anchor || e.id > anchor.eventId)) {
-        anchor = { height: leafHeight, eventId: e.id, mtIndex: BigInt(event.content.mtIndex), protocolVersion: BigInt(e.protocolVersion) };
+  for await (const transactions of anchorPages(indexerHttp, leafHeight)) {
+    for (const tx of transactions) {
+      for (const e of tx.zswapLedgerEvents ?? []) {
+        if (!Number.isSafeInteger(e.id) || e.id < 0) throw new Error('Invalid shielded event id');
+        if (anchor && e.id <= anchor.eventId) continue;
+        const protocolVersion = BigInt(e.protocolVersion);
+        const Ledger = protocolVersion >= forkV9 ? ledger : ledgerV8;
+        const { content } = Ledger.Event.deserialize(hexBytes(e.raw));
+        if (content.tag === 'zswapOutput') {
+          anchor = { height: leafHeight, eventId: e.id, mtIndex: BigInt(content.mtIndex), protocolVersion };
+        }
       }
     }
   }
