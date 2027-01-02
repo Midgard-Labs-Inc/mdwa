@@ -16,7 +16,7 @@ import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FacadeState, MidnightBech32m, ProtocolVersion, UnshieldedAddress, WalletSeeds } from '@midnightntwrk/wallet-sdk';
+import { FacadeState, MidnightBech32m, ProtocolVersion, UnshieldedAddress, WalletSeeds, WalletTransaction } from '@midnightntwrk/wallet-sdk';
 import { classifySubmissionFailure } from '@midnightntwrk/wallet-sdk/capabilities/submission';
 import * as ledger from '@midnightntwrk/ledger-v9';
 import { checkedEndpoints, connectionUrls, defaultEndpoints, dustAnonymityLevel, network, policyBlocks, publicEndpoints } from '../wallet/networks.mjs';
@@ -29,7 +29,7 @@ let checks = 0;
 const ok = async (label, fn) => { await fn(); checks++; console.log(`ok  ${label}`); };
 
 // ------------------------------------------------------------- the stub ---
-const stub = { genesis: 'ab'.repeat(32), submit: null };
+const stub = { genesis: 'ab'.repeat(32), submit: null, submissions: 0 };
 const SERVED = { Query: ['block', 'transactions'], Subscription: ['blocks', 'unshieldedTransactions', 'zswapLedgerEvents'] };
 const server = createServer(async (req, res) => {
   const chunks = [];
@@ -40,8 +40,16 @@ const server = createServer(async (req, res) => {
     if (query.includes('__type')) return json(200, { data: { q: { fields: SERVED.Query.map(name => ({ name })) }, s: { fields: SERVED.Subscription.map(name => ({ name })) } } });
     return json(200, { data: { block: stub.genesis ? { hash: stub.genesis } : null } });
   }
-  if (req.url === '/submit') {
+  if (req.url === '/submit' || req.url === '/redirected') {
     assert.equal(req.headers['content-type'], 'application/octet-stream');
+    assert.deepEqual(Buffer.concat(chunks), Buffer.from(tx.serialize()));
+    stub.submissions++;
+    if (!stub.submit) return res.destroy();
+    if (req.url === '/redirected') return json(200, { status: 0, height: 9 });
+    if (stub.submit[0] === 307 || stub.submit[0] === 308) {
+      res.writeHead(stub.submit[0], { location: '/redirected' });
+      return res.end();
+    }
     return json(...stub.submit);
   }
   json(404, {});
@@ -155,8 +163,11 @@ await ok('the capability check asks for DUST queries only with DUST', async () =
 
 // ----------------------------------------------------------- submission ---
 const service = custom.submissionService(`${base}/submit`);
-const tx = { serialize: () => new Uint8Array([0x6d, 1, 2, 3]) };
-const receipt = (status, status_name, extra = {}) => [200, { status, status_name, height: 9, worker_rejected: false, hash: 'ef'.repeat(32), ...extra }];
+const txHash = 'ef'.repeat(32);
+const tx = WalletTransaction.adopt('Finalized', {
+  serialize: () => new Uint8Array([0x6d, 1, 2, 3]), transactionHash: () => txHash,
+}, ProtocolVersion.V9NativeForkVersion);
+const receipt = (status, status_name, extra = {}) => [200, { status, status_name, height: 9, worker_rejected: false, hash: txHash, ...extra }];
 const outcome = async answer => {
   stub.submit = answer;
   return service.submitTransaction(tx, 'Finalized').then(r => r._tag, e => classifySubmissionFailure(e)._tag);
@@ -170,12 +181,73 @@ for (const [label, answer, expected] of [
   ['503 submission_disabled frees the coins', [503, { error: 'submission_disabled' }], 'NotIncluded'],
   ['502 outcome_unknown keeps them booked', [502, { error: 'outcome_unknown' }], 'Undetermined'],
   ['a panicked receipt keeps them booked', receipt(0xffff, 'panicked'), 'Undetermined'],
+  ['a missing status keeps them booked', receipt(undefined, undefined), 'Undetermined'],
+  ['a string status keeps them booked', receipt('0', 'success'), 'Undetermined'],
+  ['a negative status keeps them booked', receipt(-1, 'failed'), 'Undetermined'],
+  ['a status beyond 16 bits keeps them booked', receipt(65536, 'failed'), 'Undetermined'],
+  ['an invalid height keeps them booked', receipt(2, 'failed', { height: '9' }), 'Undetermined'],
+  ['a numeric panic in a block keeps them booked', receipt(0xffff, undefined), 'Undetermined'],
+  ['a numeric unknown outcome keeps them booked', receipt(0xfffb, undefined), 'Undetermined'],
+  ['a worker refusal with the same bits as a panic frees them', receipt(0xffff, 'too_large', { height: 0, worker_rejected: true }), 'NotIncluded'],
+  ['a worker rejection with a positive height is ambiguous', receipt(0x8005, 'decode', { worker_rejected: true }), 'Undetermined'],
+  ['a malformed worker flag keeps them booked', receipt(2, 'failed', { worker_rejected: 'false' }), 'Undetermined'],
+  ['a missing worker flag cannot establish failure', receipt(2, 'failed', { worker_rejected: undefined }), 'Undetermined'],
+  ['a conflicting status name keeps them booked', receipt(2, 'success'), 'Undetermined'],
+  ['a success labelled as a failure is ambiguous', receipt(0, 'balance_check_failure'), 'Undetermined'],
+  ['a partial success labelled as a failure is ambiguous', receipt(1, 'decode'), 'Undetermined'],
+  ['an invalid status name cannot establish failure', receipt(2, 123), 'Undetermined'],
+  ['conflicting receipt and error fields are ambiguous', receipt(2, 'failed', { error: 'closed' }), 'Undetermined'],
+  ['an invalid hash cannot establish failure', receipt(2, 'failed', { hash: [txHash] }), 'Undetermined'],
+  ['a 503 after a worker disconnect is ambiguous', [503, { error: 'closed' }], 'Undetermined'],
+  ['a conflicting code keeps them booked', receipt(2, 'failed', { code: 0 }), 'Undetermined'],
+  ['a receipt for another transaction keeps them booked', receipt(2, 'failed', { hash: 'ab'.repeat(32) }), 'Undetermined'],
 ]) await ok(`submission: ${label}`, async () => assert.equal(await outcome(answer), expected));
+await ok('submission: HTTP refusals cannot override conflicting receipt data', async () => {
+  for (const status of [400, 413, 415, 429, 503]) {
+    const error = status === 503 ? 'busy' : 'invalid_transaction';
+    const body = { ...receipt(0, 'success')[1], error };
+    assert.equal(custom.outcomeOf({ status, body }), 'undetermined');
+    assert.equal(await outcome([status, body]), 'Undetermined');
+    assert.equal(await outcome([status, { error, height: 9 }]), 'Undetermined');
+    assert.equal(await outcome([status, { error: 'outcome_unknown' }]), 'Undetermined');
+  }
+});
+await ok('submission: a matching hash alone is normal on a busy worker', async () => {
+  assert.equal(await outcome([503, { error: 'busy', hash: txHash }]), 'NotIncluded');
+  assert.equal(await outcome([429, {}]), 'NotIncluded');
+  assert.equal(await outcome([413, { error: 'body unreadable or too large' }]), 'NotIncluded');
+  assert.equal(await outcome([415, {}]), 'NotIncluded');
+});
+await ok('submission: the receipt classifier also checks supplied hashes', async () => {
+  for (const hash of [null, 'bad', [txHash], 'aa'.repeat(32)]) {
+    const body = { error: 'busy', hash };
+    assert.equal(custom.outcomeOf({ status: 503, body }, txHash), 'undetermined');
+    assert.equal(await outcome([503, body]), 'Undetermined');
+  }
+  assert.equal(custom.outcomeOf({ status: 200, body: { status: 0, height: 9, hash: 'bad' } }), 'undetermined');
+});
+await ok('submission: redirects never send the signed bytes a second time', async () => {
+  for (const status of [307, 308]) {
+    const before = stub.submissions;
+    assert.equal(await outcome([status]), 'Undetermined');
+    assert.equal(stub.submissions, before + 1);
+  }
+});
+await ok('submission: an included transaction has a lookup hash even when the endpoint omits it', async () => {
+  stub.submit = receipt(0, 'success', { hash: undefined });
+  assert.equal((await service.submitTransaction(tx)).txHash, txHash);
+});
 await ok('submission: a failed receipt names its status; no answer keeps the coins booked', async () => {
   stub.submit = receipt(0x105, 'balance_check_failure');
   await assert.rejects(service.submitTransaction(tx), /balance_check_failure/);
-  const lost = await custom.submissionService('http://127.0.0.1:9/submit').submitTransaction(tx).then(() => null, e => e);
+  const before = stub.submissions;
+  stub.submit = null;
+  const lost = await service.submitTransaction(tx).then(() => null, e => e);
+  assert.equal(stub.submissions, before + 1);
   assert.equal(classifySubmissionFailure(lost)._tag, 'Undetermined');
+  assert.ok(lost.message.includes(txHash));
+  stub.submit = [504, { error: 'timeout' }];
+  await assert.rejects(service.submitTransaction(tx), error => error.message.includes(txHash));
 });
 
 // ----------------------------------------------------------------- DUST ---
