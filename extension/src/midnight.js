@@ -775,13 +775,14 @@ export async function buildDustAction(wallet, action) {
   try {
     // A registration pays its own fee; a deregistration is built without one
     // and then balanced with DUST, as the SDK's deregistration example does.
+    const ttl = new Date(Date.now() + TTL_MS);
     const recipe = register
       ? await wallet.facade.registerNightUtxosForDustGeneration(utxos, pk, wallet.keystore.signDataAsync)
       : await wallet.facade.balanceUnprovenTransaction(
         (await wallet.facade.deregisterFromDustGeneration([...utxos], pk, wallet.keystore.signDataAsync)).transaction,
-        { ttl: new Date(Date.now() + TTL_MS), tokenKindsToBalance: ['dust'] });
+        { ttl, tokenKindsToBalance: ['dust'] });
     const fee = register ? (await wallet.facade.estimateRegistration(utxos)).fee : await feeOf(wallet.facade, recipe.transaction);
-    return { recipe, utxos: listed, fee: fee.toString(), canPay: true };
+    return { recipe, utxos: listed, fee: fee.toString(), canPay: true, ttl: register ? null : ttl.toISOString() };
   } catch (error) {
     if (!isInsufficientDustForFeeError(error)) throw error;
     return {

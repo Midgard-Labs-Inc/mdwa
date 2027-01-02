@@ -28,9 +28,9 @@ import * as birthdays from './birthday.js';
 import * as tokens from './tokens.js';
 import * as custom from './custom.js';
 import { makeConnector } from './connector.js';
+import { makePreviews } from './previews.js';
 
 const SNAPSHOT_EVERY_MS = 60000;
-const PREVIEW_LIFETIME_MS = 10 * 60 * 1000;
 const PUBLISH_EVERY_MS = 250;
 
 // ---------------------------------------------------------------- state ---
@@ -55,8 +55,7 @@ let sharedSeedHex = null;                      // the shared wallet's seed while
 const derivedAddresses = new Map();            // network -> the shared seed's addresses, before its record exists
 let session = null;                            // the running SDK wallet of the selected network
 let retryTimer = null, retryDelay = 2000;
-const previews = new Map();                    // id -> { kind, network, recipe, timer, ... }
-let nextPreview = 0;
+const previews = makePreviews(p => p.network === store.network && session?.wallet === p.wallet);
 
 let publishTimer = null, lastPublish = 0;
 function publish() {
@@ -298,8 +297,8 @@ function stopDustRefresh(run) {
 
 function sessionFailed(run, error) {
   if (session !== run) return;
-  stopRun(run, { save: false });
   session = null;
+  void stopRun(run, { save: false });
   state.sync = { ...state.sync, status: 'error', error: String(error?.message ?? error) };
   publish();
   // Missing endpoints or project id, or a query the indexer does not offer,
@@ -353,6 +352,7 @@ async function stopRun(run, { save = true } = {}) {
   for (const t of run.timers) clearInterval(t);
   run.subscription?.unsubscribe();
   if (!run.wallet) return;
+  await previews.clear(run.wallet);
   if (save) await saveSnapshot(run);
   await Promise.race([run.wallet.stop().catch(() => {}), new Promise(r => setTimeout(r, 10000))]);
 }
@@ -361,8 +361,8 @@ async function stopSession({ save = true } = {}) {
   clearTimeout(retryTimer);
   const run = session;
   session = null;
-  for (const [id, p] of previews) if (!run || p.network === run.network) await dropPreview(id);
   if (run) await stopRun(run, { save });
+  else await previews.clear();
   state.sync = idleSync();
 }
 
@@ -395,31 +395,6 @@ async function synced(stage) {
   return live();
 }
 
-// ------------------------------------------------------------- previews ---
-function keepPreview(entry) {
-  const id = `${++nextPreview}`;
-  entry.timer = setTimeout(() => dropPreview(id), PREVIEW_LIFETIME_MS);
-  previews.set(id, entry);
-  return id;
-}
-async function dropPreview(id) {
-  const p = previews.get(id);
-  if (!p) return;
-  previews.delete(id);
-  clearTimeout(p.timer);
-  // Reverting gives the coins the recipe booked back to the wallet.
-  if (p.recipe && p.wallet) await p.wallet.facade.revert(p.recipe, 'cancelled').catch(() => {});
-}
-function takePreview(id, kind) {
-  const p = previews.get(String(id));
-  if (!p || p.kind !== kind || p.network !== store.network || session?.wallet !== p.wallet) {
-    throw new Error('This preview has expired: review it again');
-  }
-  previews.delete(String(id));
-  clearTimeout(p.timer);
-  return p;
-}
-
 // The wallet does one transaction at a time (and proves one proof at a
 // time, see midnight.js). `state.busy` says what it is doing; `ticket` names
 // the dApp request it belongs to, so its approval window can tell its own
@@ -438,16 +413,16 @@ function releaseBusy() {
   state.waiting = busyWaiters.map(w => w.ticket);
   publish();
 }
-/** Takes the busy slot for `fn`, which gets a function to report its stage. */
 /** What a transfer sends to others, as noted for the history (see midnight.historyItem). */
 const sentOf = outputs => outputs
   .filter(o => o.recipient !== state.addresses?.shielded && o.recipient !== state.addresses?.unshielded)
   .map(o => ({ kind: o.kind, type: o.type, amount: o.amount }));
 
+/** Takes the busy slot for `fn`, which gets a function to report its stage. */
 async function withBusy(kind, stage, fn, { wait = false, ticket = null } = {}) {
   const take = () => { state.busy = { kind, stage, startedAt: Date.now(), ...(ticket ? { ticket } : {}) }; };
   if (!state.busy) take();
-  else if (!wait) throw new Error('The wallet is busy with another transaction');
+  else if (!wait) throw Object.assign(new Error('The wallet is busy with another transaction'), { code: 'WalletBusy' });
   else {
     await new Promise((resolve, reject) => {
       const waiter = { ticket, take: () => { clearTimeout(waiter.timer); take(); resolve(); } };
@@ -776,32 +751,34 @@ const ui = {
       const { wallet: w } = await synced(stage);
       // A network without DUST has nothing to pay a fee with, and charges none.
       const built = await midnight.buildTransfer(w, outputs, { payFees: net().dust });
-      const id = keepPreview({ kind: 'send', network: store.network, wallet: w, recipe: built.recipe, outputs: built.outputs, fee: built.fee });
-      return { id, outputs: built.outputs, fee: built.fee, ttl: built.ttl };
+      const held = previews.keep({
+        kind: 'send', network: store.network, wallet: w, recipe: built.recipe, outputs: built.outputs, fee: built.fee,
+      }, built.ttl);
+      return { ...held, outputs: built.outputs, fee: built.fee, ttl: built.ttl };
     });
   },
   send: async ({ id }) => {
-    const p = takePreview(id, 'send');
     return withBusy('send', 'proving', async stage => {
+      const p = previews.take(id, 'send');
       const txId = await midnight.completeRecipe(p.wallet, p.recipe, { onStage: stage });
       await noteTransaction(p.network, [txId], { kind: 'send', origin: null, fee: p.fee, sent: sentOf(p.outputs) });
       return { txId };
     });
   },
-  cancel: async ({ id }) => { await dropPreview(String(id)); return {}; },
+  cancel: async ({ id }) => { await previews.drop(id); return {}; },
   dustPreview: async ({ action }) => {
     if (!net().dust) throw new Error('This network has no DUST');
     return withBusy('dust', 'balancing', async stage => {
       const { wallet: w } = await synced(stage);
       const built = await midnight.buildDustAction(w, action);
-      const id = keepPreview({ kind: 'dust', network: store.network, wallet: w, recipe: built.recipe, action, fee: built.fee });
       const { recipe, ...shown } = built;
-      return { id, action, ...shown };
+      const held = previews.keep({ kind: 'dust', network: store.network, wallet: w, recipe, action, fee: built.fee }, built.ttl);
+      return { ...held, action, ...shown };
     });
   },
   dustApply: async ({ id }) => {
-    const p = takePreview(id, 'dust');
     return withBusy('dust', 'balancing', async stage => {
+      const p = previews.take(id, 'dust');
       let recipe = p.recipe;
       if (!recipe) {
         // Not affordable at preview time: try again now, since DUST has grown.
@@ -924,7 +901,8 @@ const connector = {
   },
   ...makeConnector({
     context: () => ({ ...net(), network: store.network }),
-    live, storedWallet: wallet, endpointsFor, withBusy, releaseBusy, keepPreview, takePreview, dropPreview, noteTransaction, txMeta,
+    live, storedWallet: wallet, endpointsFor, withBusy, releaseBusy, noteTransaction, txMeta,
+    keepPreview: entry => previews.keep(entry).id, takePreview: previews.take, dropPreview: previews.drop,
     state, publish,
   }),
 };
